@@ -376,14 +376,14 @@ Installed some other way? Install `mnemolith` the same way, run `mnemolith setup
 
 | Tool | What it does |
 |---|---|
-| `remember(fact, files?, replaces?, new?)` | Saves a durable fact, optionally linked to files. If it looks like something already known, it says so instead of saving a copy (`new=True` saves it anyway); `replaces="m42"` saves it and retires m42 in one call. |
+| `remember(fact, files?, replaces?, new?)` | Saves a durable fact, optionally linked to files. Never refuses a fact for being similar to another: if an existing memory (yours or the team's) is close, the reply names it as a possible duplicate, with the call that keeps one copy if it says the same thing (`mark_outdated` on the new copy, or `resolve_conflict` for a very close match the engine flagged). Near-identical text is merged instead of stored twice. `replaces="m42"` saves it and retires m42 in one call. `new` is accepted for older callers and changes nothing. |
 | `recall(query, limit?)` | Searches the project's memories by meaning. Checks linked files first, so it never returns a memory whose code changed underneath it. |
 | `explain_memory(id)` | Where a memory came from and its full history. |
 | `replace_memory(old, new)` | Retires an older memory that a newer one makes untrue. |
 | `mark_outdated(id, reason)` | Retires a memory that turned out to be wrong. |
 | `confirm_memory(id)` | Brings back a memory that's still true after its files changed, re-linked to the current versions. |
 | `check_stale()` | Runs the file check on demand. |
-| `list_conflicts()` / `resolve_conflict(...)` | Reviews pairs of very similar memories that may contradict each other. |
+| `list_conflicts()` / `resolve_conflict(...)` | Reviews pairs of very similar memories, each a possible duplicate or contradiction. `replaces_old=True` for a duplicate or an outdated fact (the old one is retired), `False` if both are true. |
 | `sync_to_files()` | Writes current memories into `AGENTS.md` / `CLAUDE.md` (also: `mnemolith sync`). |
 | `list_stale()` | With Mender on: the stale memories, what changed in their files, and which already have a draft. |
 | `propose_fix(id, new_text?, reason?, still_true?, files?)` | With Mender on: drafts a fix for the user to approve in the dashboard. Checked against the code before it's shown. Works for team memories too (`team:<name>`). |
