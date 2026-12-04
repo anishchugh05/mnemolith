@@ -42,7 +42,7 @@ scratch, and each one does something the layer beneath it can't:
 |---|---|
 | **MCP server** | Claude Code, Cursor, and any MCP tool share one memory |
 | **Git awareness** | Memories retire themselves when the code they describe changes |
-| **Memory layer** | Status, provenance, full history, duplicate merging, and conflict review, inside the engine |
+| **Memory layer** | Status, provenance, full history, duplicate merging, and review of possible duplicates and contradictions, inside the engine |
 | **HNSW vector index** | Semantic search: 99.4% recall at 0.84 ms on 100K vectors, 22× faster than exact search |
 | **Redis-compatible engine** | RESP protocol, 50+ commands, replication, transactions, and crash-safe persistence (0 acknowledged writes lost across 1,039,890 writes and 8 `kill -9` crashes), at 88–93% of real Redis's throughput |
 
@@ -94,7 +94,7 @@ The dashboard (`mnemolith ui`): memories whose files changed wait for a decision
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://mnemolith.dev/assets/dashboard-dark.png">
-  <img alt="The Mnemolith dashboard showing stale memories and a possible conflict" src="https://mnemolith.dev/assets/dashboard-light.png">
+  <img alt="The Mnemolith dashboard for the checkout-service project, listing two stale memories and one pair of memories that may be duplicates or contradict each other" src="https://mnemolith.dev/assets/dashboard-light.png">
 </picture>
 
 And from your AI tool's side, a memory linked to a file, the file changes, and the next lookup catches it:

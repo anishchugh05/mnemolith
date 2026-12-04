@@ -50,3 +50,22 @@ def test_claude_codes_command_line_never_gets_the_terminal(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: seen.update(kw) or subprocess.CompletedProcess(cmd, 0, "", ""))
     connect._claude("mcp", "list")
     assert seen.get("stdin") is subprocess.DEVNULL
+
+
+def test_import_names_pairs_that_may_be_duplicates_or_contradictions(monkeypatch, tmp_path, capsys):
+    from mnemolith import portability, repos
+    note = {"selected": True, "known": False, "text": "Timeouts are 60 seconds", "files": [], "similar": None, "missing": []}
+    monkeypatch.setattr(engine, "ensure_running", lambda *a, **k: None)
+    monkeypatch.setattr(portability, "scan", lambda *a: {"files": [{"path": "CLAUDE.md"}], "notes": [note]})
+    monkeypatch.setattr(portability, "apply", lambda *a: {"saved": ["m1"], "duplicates": 0, "conflicts": 2})
+    monkeypatch.setattr(repos, "add", lambda *a: None)
+    assert run("import", str(tmp_path), "--yes") == 0
+    out = capsys.readouterr().out
+    assert "2 may duplicate or contradict an existing memory: decide in `mnemolith ui`." in out
+    assert "may contradict" not in out
+
+
+def test_the_dashboard_never_says_a_pair_may_contradict_without_saying_duplicate():
+    from pathlib import Path
+    page = (Path(ui.__file__).parent / "ui" / "index.html").read_text()
+    assert "may contradict" not in page

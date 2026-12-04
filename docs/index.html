@@ -312,8 +312,8 @@
             Run <code>mnemolith ui</code> to open your projects in the
             browser. Memories whose files changed are waiting for a decision,
             with the exact file versions side by side. Confirm the ones that are
-            still true, retire the rest, and settle facts that contradict each
-            other.
+            still true, retire the rest, and settle pairs of facts that may be
+            duplicates or contradict each other.
           </p>
         </div>
         <figure class="dashboard-window">
@@ -348,7 +348,7 @@
               height="900"
               loading="lazy"
               decoding="async"
-              alt="Mnemolith dashboard showing two memories flagged as stale because docker-compose.yml and ci.yml changed, with saved and current file versions, plus one possible contradiction to resolve."
+              alt="Mnemolith dashboard for the checkout-service project, with a Needs a decision list of three items: two memories flagged as stale because ci.yml and docker-compose.yml changed, each with its saved and current file versions, and one pair of timeout memories (30 and 60 seconds) marked as a possible duplicate or contradiction, with buttons to keep the newer one or both."
             />
           </picture>
         </figure>

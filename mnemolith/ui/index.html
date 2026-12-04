@@ -633,7 +633,7 @@ function describe(event, details = "") {
     if (to === "superseded") return ["Replaced", "superseded"];
   }
   const words = { created: "Saved", seen: "Came up again", "re-linked": "Re-linked to new file versions",
-                  resolved: "Conflict resolved", "possible conflict": "Flagged as a possible conflict" };
+                  resolved: "Resolved", "possible conflict": "Flagged as a possible duplicate or contradiction" };
   return [words[event] || event.charAt(0).toUpperCase() + event.slice(1), event === "created" ? "active" : "superseded"];
 }
 
@@ -1034,7 +1034,7 @@ async function runImport(button) {
     const r = await api("/api/import", { project: state.project, keys: [...state.picked] });
     const n = r.saved.length;
     notify(`Imported ${plural(n, "memory", "memories")}.` + (r.duplicates ? ` ${r.duplicates} matched ones you already had.` : "")
-           + (r.conflicts ? ` ${plural(r.conflicts, "possible conflict")} to decide.` : ""));
+           + (r.conflicts ? ` ${plural(r.conflicts, "possible duplicate or contradiction", "possible duplicates or contradictions")} to decide.` : ""));
     showView("project");
     await refreshAll();
   } catch (e) { notify(e.message); button.disabled = false; }
@@ -1316,10 +1316,10 @@ function renderAttention() {
     const both = h("button", { class: "btn", type: "button",
       onclick: () => act(both, "/api/resolve", { new_id: c.new_id, old_id: c.old_id, keep_both: true }, `Kept both ${c.new_id} and ${c.old_id}.`, fold) },
       "Both are true");
-    put(fold, h("div", {}, h("article", { class: "decision", "aria-label": `Possible conflict between ${c.new_id} and ${c.old_id}` },
+    put(fold, h("div", {}, h("article", { class: "decision", "aria-label": `Possible duplicate or contradiction: ${c.new_id} and ${c.old_id}` },
       pip("conflict"),
       h("div", {},
-        h("p", { class: "why" }, `These may contradict each other (similarity ${c.similarity.toFixed(2)}).`),
+        h("p", { class: "why" }, `These may be duplicates or contradict each other (similarity ${c.similarity.toFixed(2)}).`),
         h("div", { class: "pair" },
           h("div", {}, h("span", { class: "label" }, "Newer, ", h("span", { class: "mono" }, c.new_id)), h("p", {}, richText(c.new_text))),
           h("div", {}, h("span", { class: "label" }, "Older, ", h("span", { class: "mono" }, c.old_id)), h("p", {}, richText(c.old_text)))),
@@ -1333,7 +1333,7 @@ function renderAttention() {
         ? (a.stale.some((m) => m.draft)
           ? "These went stale because files they depend on changed, so your AI no longer sees them. Mender drafted fixes where it could: approve them, or decide yourself."
           : "These went stale because files they depend on changed, so your AI no longer sees them. Confirm the ones that are still true and retire the rest.")
-        : "Your AI saved facts that may contradict each other. Decide which one holds."),
+        : "Your AI saved facts that may be duplicates or contradict each other. Decide which one to keep, or keep both."),
       h("div", { class: "panel" }, items));
   } else if (state.projects.some((x) => x.name === state.project && totalOf(x) === 0)) {
     put(sec, head, h("div", { class: "panel calm" }, pip("active"),
