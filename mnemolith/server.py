@@ -499,7 +499,8 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
     can be flagged when those files change. For one part of a big file, use path#symbol (a function,
     class, setting or Markdown section, e.g. "api/v1.py#product"): then only a change to that part flags it.
     replaces: the id of a memory this fact makes untrue (e.g. "m42"), to save and retire it in one call.
-    new: save it even though a similar memory exists, because it's a separate fact.
+    new: ignored; kept only for backward compatibility. Don't pass it: a fact is never refused for being similar
+    to another.
     """
     size = len(" ".join(fact.split()))  # counted as the dashboard counts it: runs of spaces and line breaks as one
     if size > MAX_FACT:
@@ -511,20 +512,6 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
         return f"Not saved: {problem}"
     try:
         vector = embed(fact)
-        if not replaces and not new:
-            # Check before saving: re-saving something already known, then retiring the copy, wastes calls.
-            hits = run("MEM.SEARCH", project_name(), 3, "VECTOR", *vector)
-            close = [(mid, float(sc), text) for mid, sc, text in hits
-                     if config.SAME_FACT_SIMILARITY <= float(sc) < 0.97]
-            if close:
-                listed = "\n".join(f"[{mid}] (similarity {sc:.2f}) {_shown(text)}" for mid, sc, text in close)
-                return ("Not saved: this looks like something already known:\n" + listed +
-                        f"\nIf that covers it, you're done. If yours makes it untrue, call remember again with "
-                        f"replaces=\"{close[0][0]}\". If it's a separate fact, call remember again with new=True.")
-            shared = _team_hits(vector, 2, config.SAME_FACT_SIMILARITY)
-            if shared:
-                return ("Not saved: your team's shared memory already has this:\n" + "\n".join(shared) +
-                        "\nIf that covers it, you're done. If it's a separate fact, call remember again with new=True.")
         mem_id, outcome, related = add_memory(project_name(), fact, link_files(files) if files else "", vector=vector)
         if outcome == "duplicate":
             return f"Already known as {mem_id}; noted that it came up again. Nothing new was stored."
@@ -532,15 +519,34 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
         if replaces:
             reply += " " + replace_memory(replaces, mem_id)
             return reply
-        if outcome == "possible_conflict":
-            old = dict(zip(*[iter(run("MEM.GET", related))] * 2))
-            reply += (f" It is very similar to {related}: \"{_shown(old.get('text') or '')}\" and may contradict it. "
-                      f"If unsure, ask the user, then call resolve_conflict.")
-        # Similarity can't tell "contradicts" from "related" (a real contradiction can score low), so show
-        # the closest existing memories and let the AI judge whether the new fact replaces any of them.
+        # Similarity can't tell "same fact" from "same topic" (the scores overlap, see config.SAME_FACT_SIMILARITY)
+        # or "contradicts" from "related", so the fact is always saved and the closest memories are shown for the
+        # AI to judge: close ones as possible duplicates of the new copy, the rest as memories it may replace.
         hits = run("MEM.SEARCH", project_name(), 4, "VECTOR", *vector)
+        if outcome == "possible_conflict":
+            # The engine matched `related` very closely and recorded a pending conflict, which only
+            # resolve_conflict clears (mark_outdated would leave it in list_conflicts), so that's the call offered.
+            old = dict(zip(*[iter(run("MEM.GET", related))] * 2))
+            sim = next((f" (similarity {float(sc):.2f})" for mid, sc, _ in hits if mid == related), "")
+            reply += (f"\nPossible duplicate of [{related}]{sim}: {_shown(old.get('text') or '')}"
+                      f"\nIf it says the same thing, or yours updates it, keep one copy: "
+                      f"resolve_conflict(\"{mem_id}\", \"{related}\", replaces_old=True). If both are separate "
+                      f"true facts: resolve_conflict(\"{mem_id}\", \"{related}\", replaces_old=False).")
         others = [(mid, float(sc), text) for mid, sc, text in hits
                   if mid not in (mem_id, related) and float(sc) >= config.RELATED_SIMILARITY]
+        close = [o for o in others if o[1] >= config.SAME_FACT_SIMILARITY]
+        others = [o for o in others if o[1] < config.SAME_FACT_SIMILARITY]
+        try:
+            shared = _team_hits(vector, 2, config.SAME_FACT_SIMILARITY)
+        except Exception:
+            shared = []  # team memory never gets in the way of a save
+        if close or shared:
+            reply += "".join(f"\nPossible duplicate of [{mid}] (similarity {sc:.2f}): {_shown(text)}"
+                             for mid, sc, text in close)
+            reply += "".join(f"\nClose team memory: {line}" for line in shared)
+            first = close[0][0] if close else shared[0][1:].split("]", 1)[0]  # team lines start "[team:name]"
+            reply += (f"\nIf one of these says the same thing, drop the new copy: "
+                      f"mark_outdated(\"{mem_id}\", \"duplicate of {first}\").")
         if others:
             reply += "\nRelated existing memories:\n" + "\n".join(
                 f"[{mid}] (similarity {sc:.2f}) {_shown(text)}" for mid, sc, text in others)
@@ -904,21 +910,27 @@ def sync_to_files() -> str:
 
 @mcp.tool()
 def list_conflicts() -> str:
-    """List pairs of memories in this project that may contradict each other and need a decision."""
+    """List pairs of very similar memories in this project (a possible duplicate or contradiction) that need a
+    decision."""
     try:
         rows = run("MEM.CONFLICTS", project_name())
     except EngineDown as e:
         return store_down(e)
     if not rows:
         return "No conflicts waiting for review."
-    return "\n".join(f"{new_id} \"{_shown(new_text)}\" may contradict {old_id} \"{_shown(old_text)}\" (similarity {sim})"
-                     for new_id, new_text, old_id, old_text, sim in rows)
+    return "\n".join(f"{new_id} \"{_shown(new_text)}\" is a possible duplicate or contradiction of {old_id} "
+                     f"\"{_shown(old_text)}\" (similarity {sim})"
+                     for new_id, new_text, old_id, old_text, sim in rows) + \
+        ("\nFor each pair: if the new one says the same thing, or the old one is no longer true, "
+         "resolve_conflict(new_id, old_id, replaces_old=True). If both are true, "
+         "resolve_conflict(new_id, old_id, replaces_old=False).")
 
 
 @mcp.tool()
 def resolve_conflict(new_id: str, old_id: str, replaces_old: bool) -> str:
-    """Settle a possible conflict. replaces_old=True: the new memory replaces the old one (the old one
-    is retired). replaces_old=False: both are true, keep both. Ask the user if you're not sure."""
+    """Settle a possible duplicate or contradiction. replaces_old=True: the new memory replaces the old one (the
+    old one is retired), for a duplicate or an outdated fact. replaces_old=False: both are true, keep both. Ask the
+    user if you're not sure."""
     try:
         for memory_id in (new_id, old_id):
             if not _in_project(memory_id):

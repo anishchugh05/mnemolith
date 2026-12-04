@@ -38,10 +38,12 @@ FAKE_EMBEDDER = _env("MNEMOLITH_EMBEDDER", "MEMORY_EMBEDDER") == "fake"  # testi
 # Existing memories at least this similar to a newly saved one are shown to the AI to judge.
 # Low on purpose: in calibration, "we use Postgres" vs "we migrated to MySQL" scored only 0.30.
 RELATED_SIMILARITY = float(_env("MNEMOLITH_RELATED_SIMILARITY", "MEMORY_RELATED_SIMILARITY", default="0.25"))
-# How similar a new fact must be to an existing memory for remember to stop and say "you already know this"
-# instead of saving it. In our evaluation, re-saved duplicates scored 0.55-0.79 against the memory they
-# repeated, and saving then retiring the copy cost 2-3 extra calls each time. Contradictions score far lower
-# (0.30 above), so they still get saved. remember(..., new=True) saves a separate fact anyway.
+# How similar an existing memory (personal or team) must be for remember to flag it as a possible duplicate of
+# the fact it just saved. It flags rather than refuses, because duplicate and different-fact scores overlap: in
+# README.md's calibration table ("Similarity can't detect contradictions, so the AI judges"), duplicates scored
+# 0.73 and 0.92, a contradiction (not a duplicate) 0.94 and a related-but-different pair 0.34. A bar that
+# refused would also refuse real new facts. The AI reads the flagged memory and retires the new copy if it says
+# the same thing. Near-identical text (>= 0.97) is merged by the engine instead.
 SAME_FACT_SIMILARITY = float(_env("MNEMOLITH_SAME_FACT_SIMILARITY", "MEMORY_SAME_FACT_SIMILARITY", default="0.5"))
 
 
