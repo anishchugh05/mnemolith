@@ -467,7 +467,7 @@ def cmd_import(args) -> int:
     saved = len(result["saved"])
     print(f"Imported {saved} {'memory' if saved == 1 else 'memories'} into {project}."
           + (f" {result['duplicates']} matched memories you already had." if result["duplicates"] else "")
-          + (f"\n{result['conflicts']} may contradict an existing memory: decide in `mnemolith ui`."
+          + (f"\n{result['conflicts']} may duplicate or contradict an existing memory: decide in `mnemolith ui`."
              if result["conflicts"] else ""))
     return 0
 

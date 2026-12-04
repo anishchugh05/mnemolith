@@ -254,7 +254,7 @@ def _key(file: str, text: str) -> str:
 
 
 # Same thresholds as the engine (Main.java): at or above DUPLICATE it treats a new memory as the same one,
-# at or above CONFLICT as a possible contradiction. A note scoring that close to a memory you already have
+# at or above CONFLICT as a possible duplicate or contradiction. A note scoring that close to a memory you already have
 # would only be skipped or flagged after importing, so it's flagged before instead.
 DUPLICATE_SIMILARITY = 0.97
 CONFLICT_SIMILARITY = 0.80

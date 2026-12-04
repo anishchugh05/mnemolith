@@ -274,7 +274,7 @@ def api_memories(q, _body) -> dict:
 
 
 def api_attention(q, _body) -> dict:
-    """What needs a decision in this project: memories that went stale, and possible contradictions.
+    """What needs a decision in this project: memories that went stale, and possible duplicates or contradictions.
     Checks the project's files first (when its repo location is known), like recall does."""
     project = _need(q, "project")
     repo = repo_for(project)

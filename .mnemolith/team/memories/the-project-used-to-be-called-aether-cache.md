@@ -3,8 +3,9 @@ mnemolith: 1
 status: active
 author: Anish Chugh
 created: 2026-11-12
+confirmed: 2026-12-04 by Anish Chugh (suggested by Mender's rules)
 files:
-  - mnemolith/config.py@f1ade1f9c820
+  - mnemolith/config.py@bd07c754c10e
   - mnemolith/legacy.py@094a57a66b8c
   - memory_mcp/server.py@7beb8722aa8b
 ---
