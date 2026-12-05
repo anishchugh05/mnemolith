@@ -1155,9 +1155,14 @@ public class Main {
     return x;
   }
 
-  // MEM.ADD <project> <text> [SOURCE <tool>] [SESSION <id>] [FILES <a,b,...>] [CONFLICTS <id:sim,...>] [ID <id> CREATED <ms>] VECTOR <x1> ... <xn>
+  // MEM.ADD <project> <text> [SOURCE <tool>] [SESSION <id>] [FILES <a,b,...>] [CONFLICTS <id:sim,...>] [REPLACES <id>] [ID <id> CREATED <ms> [RETIRES <id>]] VECTOR <x1> ... <xn>
   // Saves a memory and returns its id. ID/CREATED are only given when replaying the AOF, so a memory
   // keeps the same id and timestamp across restarts.
+  // REPLACES <id>: the new memory replaces <id>, in this one command. It's always stored (never merged as a
+  // duplicate), no conflict is recorded against <id>, and <id> becomes superseded ("replaced by <new id>: ...").
+  // Refused, storing nothing, if <id> doesn't exist, is in another project or is already superseded.
+  // REPLACES isn't logged. The add is logged as one line with ID, CREATED and RETIRES <id>, so a replay (or a log cut
+  // off mid-line) keeps both changes or neither. RETIRES is only accepted with ID, i.e. from the log.
   private static String handleMemAdd(List<String> command) {
     if (command.size() < 3) return "-ERR wrong number of arguments for MEM.ADD\r\n";
     String project = command.get(1);
@@ -1168,6 +1173,8 @@ public class Main {
     String id = null;
     long createdAt = -1;
     Map<String, Double> conflicts = new HashMap<>(); // only given on replay: "m2:0.87,m5:0.81"
+    String replaces = "";
+    String retires = ""; // only given on replay: the memory this one retired when it was added
 
     int pos = 3;
     while (pos < command.size() && !command.get(pos).equalsIgnoreCase("VECTOR")) {
@@ -1179,6 +1186,8 @@ public class Main {
       else if (opt.equals("FILES")) { for (String f : val.split(",")) if (!f.isBlank()) files.add(f.trim()); }
       else if (opt.equals("ID")) id = val;
       else if (opt.equals("CREATED")) createdAt = Long.parseLong(val);
+      else if (opt.equals("REPLACES")) replaces = val;
+      else if (opt.equals("RETIRES")) retires = val;
       else if (opt.equals("CONFLICTS")) {
         for (String c : val.split(",")) {
           String[] kv = c.split(":");
@@ -1189,6 +1198,7 @@ public class Main {
       pos += 2;
     }
     if (pos >= command.size()) return "-ERR MEM.ADD needs VECTOR followed by the embedding\r\n";
+    if (!retires.isEmpty() && id == null) return "-ERR MEM.ADD option 'RETIRES' is only for replaying the log; use REPLACES\r\n";
     float[] vector = parseVector(command, pos + 1);
     if (vector == null || vector.length == 0) return "-ERR vector values must be numbers\r\n";
 
@@ -1200,15 +1210,30 @@ public class Main {
     boolean replaying = (id != null); // the AOF already recorded what happened, so don't re-decide it
     String outcome = "created";
     String related = "";
+    String retiredId = ""; // the memory this add retires (REPLACES live, RETIRES on replay), logged as RETIRES
 
     synchronized (set) { // so two clients adding the same fact at once can't both slip through
+      Memory retired = null;
+      if (!replaying && !replaces.isEmpty()) { // checked before anything is stored, so a refusal changes nothing
+        retired = memories.get(replaces);
+        if (retired == null) return "-ERR REPLACES: no memory with id '" + replaces + "'\r\n";
+        if (!retired.project.equals(project)) {
+          return "-ERR REPLACES: memory '" + replaces + "' is in another project\r\n";
+        }
+        if (retired.status.equals("superseded")) {
+          return "-ERR REPLACES: memory '" + replaces + "' is already superseded\r\n";
+        }
+      }
+      if (replaying && !retires.isEmpty()) retired = memories.get(retires); // the log already decided it
       if (!replaying && set.size() > 0) {
-        // Compare with the most similar active memory in this project
-        List<Map.Entry<Memory, Double>> nearest = filteredSearch(set, vector, 1, 100, "active");
+        // Compare with the most similar active memory in this project (other than the one being replaced)
+        String skip = replaces;
+        List<Map.Entry<Memory, Double>> nearest = filteredSearch(set, vector, skip.isEmpty() ? 1 : 2, 100, "active");
+        nearest.removeIf(e -> e.getKey().id.equals(skip));
         if (!nearest.isEmpty()) {
           Memory other = nearest.get(0).getKey();
           double sim = nearest.get(0).getValue();
-          if (sim >= DUPLICATE_SIMILARITY) {
+          if (sim >= DUPLICATE_SIMILARITY && skip.isEmpty()) {
             // Duplicate: don't store it again, just note that it came up again
             List<String> seen = new ArrayList<>(List.of("MEM.SEEN", other.id, "SOURCE", source));
             if (!session.isEmpty()) { seen.add("SESSION"); seen.add(session); }
@@ -1239,6 +1264,12 @@ public class Main {
             String.format(Locale.US, "with %s (similarity %.3f), waiting for review", c.getKey(), c.getValue())});
       }
       memories.put(id, m);
+      // Retire it in the same step, with the reason replace_memory gives. Live and replay make the same call, with the
+      // same id, text and time (CREATED), so they build the same status, reason and history.
+      if (retired != null) {
+        setStatus(retired, "superseded", "replaced by " + id + ": \"" + text + "\"", createdAt);
+        retiredId = retired.id;
+      }
     }
 
     // Log the full version (with the id, time and conflicts we decided) so a replay recreates it exactly
@@ -1253,7 +1284,9 @@ public class Main {
       logged.add("CONFLICTS");
       logged.add(String.join(",", parts));
     }
-    logged.addAll(List.of("ID", id, "CREATED", String.valueOf(createdAt), "VECTOR"));
+    logged.addAll(List.of("ID", id, "CREATED", String.valueOf(createdAt)));
+    if (!retiredId.isEmpty()) { logged.add("RETIRES"); logged.add(retiredId); }
+    logged.add("VECTOR");
     logged.addAll(command.subList(pos + 1, command.size()));
     propagate(logged);
     appendToAof(logged);
@@ -1453,10 +1486,22 @@ public class Main {
     }
     if (at == -1) at = System.currentTimeMillis();
 
+    List<String> logged = setStatus(m, status, reason, at);
+    if (logged != null) {
+      propagate(logged);
+      appendToAof(logged);
+    }
+    return "+OK\r\n";
+  }
+
+  // Sets a memory's status and records why in its history. Returns the MEM.STATUS line to log, or null if
+  // nothing changed. Used by MEM.STATUS, and by MEM.ADD ... REPLACES / RETIRES, which logs RETIRES inside its MEM.ADD
+  // line instead of this one.
+  private static List<String> setStatus(Memory m, String status, String reason, long at) {
     String old = m.status;
     // Same status with no reason: nothing changed, nothing to record. Same status with a reason (e.g. retiring a
     // memory that had already gone stale because its files changed) is still recorded, so the reason isn't lost.
-    if (old.equals(status) && reason.isEmpty()) return "+OK\r\n";
+    if (old.equals(status) && reason.isEmpty()) return null;
     m.status = status;
     m.history.add(new String[] {String.valueOf(at), old + " -> " + status, reason});
 
@@ -1464,9 +1509,7 @@ public class Main {
     if (!reason.isEmpty()) { logged.add("REASON"); logged.add(reason); }
     logged.add("AT");
     logged.add(String.valueOf(at));
-    propagate(logged);
-    appendToAof(logged);
-    return "+OK\r\n";
+    return logged;
   }
 
   // MEM.WHY <id>: where a memory came from and everything that has happened to it.

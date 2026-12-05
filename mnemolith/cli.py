@@ -496,6 +496,9 @@ def cmd_import(args) -> int:
         repos.add(str(root))  # so the dashboard can check the imported memories' files
     except repos.RepoError:
         pass
+    except portability.NotesError as e:
+        print(e)
+        return 1
     except server.EngineDown as e:
         print(server.store_down(e))
         return 1

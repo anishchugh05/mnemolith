@@ -237,7 +237,9 @@ def _write(mem: Memory) -> None:
 def fingerprint(path: Path, stop=None) -> str:
     """A short hash of a file's contents. Windows line endings are read as plain ones first, so the same commit
     gives every teammate the same fingerprint whatever their git line-ending setting. Read in chunks; `stop`, if
-    given, is asked between chunks and raises server.OutOfTime when it says so (see server.blob_hash)."""
+    given, is asked between chunks and raises server.OutOfTime when it says so (see server.blob_hash). If `stop` is
+    a server.ReadLimit (a moved-file search), the read is checked against its byte budget first and goes no further
+    than the size it was allowed; a file that changed size meanwhile raises server.FileChanging (it isn't retried)."""
     return server.stat_cached("fingerprint", path, lambda: _fingerprint_now(path, stop))
 
 
@@ -247,15 +249,24 @@ def _fingerprint_now(path: Path, stop=None) -> str:
     h = hashlib.sha1()
     held = b""
     with open(path, "rb") as f:
+        left = None  # bytes a moved-file search allows; None: read to the end
+        if isinstance(stop, server.ReadLimit):
+            left = os.fstat(f.fileno()).st_size
+            if not stop.spend(left):
+                raise server.FileChanging(f"{path} changed size, and the search has no room to read it at its new size")
         while True:
-            chunk = f.read(server.HASH_CHUNK)
+            chunk = f.read(server.HASH_CHUNK if left is None else min(server.HASH_CHUNK, left))
             if not chunk:
                 break
+            if left is not None:
+                left -= len(chunk)
             chunk = held + chunk
             held = b"\r" if chunk.endswith(b"\r") else b""
             h.update((chunk[:-1] if held else chunk).replace(b"\r\n", b"\n"))
             if stop is not None and stop():
                 raise server.OutOfTime()
+        if left is not None and (left or f.read(1)):
+            raise server.FileChanging(f"{path} changed size while it was read")
     h.update(held)
     return h.hexdigest()[:12]
 
@@ -569,6 +580,26 @@ class SearchBudget:
         self._start()
         return _clock() > self.deadline
 
+    def spend(self, size: int) -> bool:
+        """Takes `size` bytes from big_bytes if they fit (see read_limit)."""
+        if size > self.big_bytes:
+            return False
+        self.big_bytes -= size
+        return True
+
+    def read_limit(self, checked: int) -> "server.ReadLimit":
+        """The `stop` for hashing one file whose size was `checked` before it was opened (and, over MAX_MOVE_SIZE,
+        already taken from big_bytes). Its first read may take up to `checked` bytes, as before, so a small file
+        still costs nothing. Any byte past that (it grew before it was opened) and every re-read (it changed while
+        it was read, server.blob_hash) comes out of big_bytes, so a file being written can't make a search read
+        more than its budget."""
+        free = [checked]
+
+        def spend(size: int) -> bool:
+            extra, free[0] = size - free[0], 0
+            return extra <= 0 or self.spend(extra)
+        return server.ReadLimit(self.out_of_time, spend)
+
     def files(self, root: Path) -> List[str]:
         key = str(root)
         if key not in self.lists:
@@ -614,11 +645,11 @@ def same_contents(root: Path, pool: List[str], saved: str, same, budget: SearchB
                 if size > budget.big_bytes or not is_binary(target):
                     continue
                 budget.big_bytes -= size
-            if same(target, stop=budget.out_of_time) == saved:
+            if same(target, stop=budget.read_limit(size)) == saved:
                 return f
         except server.OutOfTime:
             break
-        except OSError:
+        except OSError:  # gone, unreadable, or kept changing while it was read (server.FileChanging)
             continue
     return None
 
@@ -1242,7 +1273,11 @@ def unshare(root: Path, project: str, name: str) -> Tuple[Memory, str]:
             link = path  # a part a personal link can't hold, or that's gone: the whole file instead
         paths.append(link)
     paths = list(dict.fromkeys(paths))
-    new_id, _outcome, _related = server.add_memory(project, mem.text.strip(), server.link_files(paths, root) if paths else "",
+    try:
+        linked = server.link_files(paths, root) if paths else ""
+    except server.FileBusy as e:
+        raise TeamError(str(e))
+    new_id, _outcome, _related = server.add_memory(project, mem.text.strip(), linked,
                                                    vector=server.embed(mem.text.strip()))
     mem.meta["status"] = "retired"
     mem.meta["retired"] = _stamp(root) + ", moved back to a personal memory"

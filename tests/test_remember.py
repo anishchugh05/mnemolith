@@ -74,10 +74,10 @@ def _engine(monkeypatch, hits, outcome="saved", related=""):
             searches.append(args)
             return [("m9", "1.0", "the new fact")] + [(mid, str(sc), text) for mid, sc, text in hits]
         if args[0] == "MEM.GET":
-            return ["text", "an older version of the fact"]
+            return ["project", "shop", "text", "an older version of the fact"]
         return []
     monkeypatch.setattr(server, "run", run)
-    monkeypatch.setattr(server, "add_memory", lambda project, text, files, vector=None:
+    monkeypatch.setattr(server, "add_memory", lambda project, text, files, vector=None, replaces="":
                         ("m1" if outcome == "duplicate" else "m9", outcome, related))
     return searches
 
@@ -258,10 +258,10 @@ def test_new_is_still_accepted_and_changes_nothing(saved, monkeypatch):
 
 def test_replaces_still_saves_and_retires_the_old_one(saved, monkeypatch):
     _engine(monkeypatch, [("m12", 0.73, "the database is Postgres")])
-    retired = []
-    monkeypatch.setattr(server, "replace_memory", lambda old, new: retired.append((old, new)) or "m12 retired.")
+    # the engine retires m12 inside the same MEM.ADD (REPLACES), so remember no longer calls replace_memory
+    monkeypatch.setattr(server, "replace_memory", lambda old, new: pytest.fail("retired by MEM.ADD itself"))
     reply = server.remember("we migrated to MySQL", replaces="m12")
-    assert reply == "Saved as m9. m12 retired." and retired == [("m12", "m9")]
+    assert reply == "Saved as m9. m12 retired; m9 replaces it."
 
 
 def test_a_failing_team_lookup_never_stops_a_save(saved, monkeypatch):

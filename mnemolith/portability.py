@@ -353,10 +353,14 @@ def apply(project: str, root: Path, keys: Optional[List[str]] = None) -> dict:
     wanted = set(keys or ())
     chosen = [n for n in found["notes"] if not n["known"] and (n["selected"] if keys is None else n["key"] in wanted)]
     result = {"saved": [], "duplicates": 0, "conflicts": 0}
+    try:  # every note's links before any is saved, so a file being written stops the import with nothing saved
+        linked = {n["key"]: server.link_files(n["files"], root) for n in chosen if n["files"]}
+    except server.FileBusy as e:
+        raise NotesError(str(e))
     for note in chosen:
         args = ["MEM.ADD", project, note["text"], "SOURCE", f"{note['file']} (imported)", "SESSION", "import"]
         if note["files"]:
-            args += ["FILES", server.link_files(note["files"], root)]
+            args += ["FILES", linked[note["key"]]]
         mem_id, outcome, _related = server.run(*args, "VECTOR", *vectors[note["key"]])
         if outcome == "duplicate":
             result["duplicates"] += 1

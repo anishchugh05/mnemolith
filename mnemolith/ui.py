@@ -592,7 +592,7 @@ def api_confirm(_q, body) -> dict:
                             f"{project} repo is yet. Use your AI tool in that repo once, then try again.")
     try:
         server.confirm(memory_id, repo)
-    except server.LinkGone as e:
+    except (server.LinkGone, server.FileBusy) as e:
         raise ApiError(409, str(e))
     return {"ok": True}
 
@@ -615,7 +615,10 @@ def api_retire(_q, body) -> dict:
     old = _pairs(got)
     paths = [f["path"] for f in _files(old["files"])]
     repo = repo_for(old["project"])
-    linked = server.link_files(paths, repo) if paths and repo else ""
+    try:
+        linked = server.link_files(paths, repo) if paths and repo else ""
+    except server.FileBusy as e:
+        raise ApiError(409, str(e))
     new_id, _outcome, _related = server.add_memory(old["project"], replacement, linked, source="dashboard")
     why = f'replaced by {new_id}: "{replacement}"' + (f". Why: {reason}" if reason else "")
     server.run("MEM.STATUS", memory_id, "superseded", "REASON", why)

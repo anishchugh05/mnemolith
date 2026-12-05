@@ -366,7 +366,9 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
     links = _file_links(root, memory.get("files", ""))
     if not links:
         return None
-    current = server.content_hashes([p for _, p, _ in links], root)
+    current = server.content_hashes([p for _, p, _ in links], root, changing=True)
+    if server.CHANGING in current.values():
+        return None  # a file is being written right now: read as "missing", it would be drafted as deleted
     key_words = _key_words(text)
     new_text = text
     files, evidence, swaps_used = [], [], []
@@ -761,6 +763,13 @@ def _refuse_gone_parts(files: List[str], root: Path) -> None:
         raise Refused(409, f"{what}, so this can't be confirmed or reworded as is. Retire it.")
 
 
+def _link_files(files: List[str], root: Path) -> str:
+    try:
+        return server.link_files(files, root) if files else ""
+    except server.FileBusy as e:  # a linked file is being written right now: refuse, nothing is saved
+        raise Refused(409, str(e))
+
+
 def approve(project: str, memory_id: str, root: Optional[Path], text: Optional[str] = None) -> dict:
     """Applies a draft: replaces the memory with the drafted (or edited) text linked to the current files, or
     confirms it's still true. Refuses if the files changed since the draft, or the memory was already settled."""
@@ -782,7 +791,7 @@ def approve(project: str, memory_id: str, root: Optional[Path], text: Optional[s
               "by": draft.get("by", ""), "draft": draft}
     if draft["kind"] == "confirm" and text is None:
         _refuse_gone_parts(files, root)
-        server.run("MEM.FILES", memory_id, server.link_files(files, root) if files else "",
+        server.run("MEM.FILES", memory_id, _link_files(files, root),
                    "REASON", f"confirmed still true (suggested by {who})")
         server.run("MEM.STATUS", memory_id, "active", "REASON", f"confirmed still true (suggested by {who})")
         drop_draft(project, memory_id)
@@ -795,14 +804,14 @@ def approve(project: str, memory_id: str, root: Optional[Path], text: Optional[s
         raise Refused(400, "That's too long for one memory. Keep it to a sentence or two.")
     if new_text == " ".join(memory["text"].split()):
         _refuse_gone_parts(files, root)
-        server.run("MEM.FILES", memory_id, server.link_files(files, root) if files else "",
+        server.run("MEM.FILES", memory_id, _link_files(files, root),
                    "REASON", "confirmed still true")
         server.run("MEM.STATUS", memory_id, "active", "REASON", "confirmed still true")
         drop_draft(project, memory_id)
         _record(project, memory_id, dict(before, kind="confirm"))
         return {"ok": True, "message": f"{memory_id} confirmed still true."}
     _refuse_gone_parts(files, root)
-    new_id, _outcome, _related = server.add_memory(project, new_text, server.link_files(files, root) if files else "",
+    new_id, _outcome, _related = server.add_memory(project, new_text, _link_files(files, root),
                                                    source="mender")
     if new_id == memory_id:
         server.run("MEM.STATUS", memory_id, "active", "REASON", "confirmed still true")

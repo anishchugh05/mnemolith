@@ -384,31 +384,66 @@ class OutOfTime(Exception):
 
 
 HASH_CHUNK = 1 << 20  # files are hashed 1 MB at a time, so a big document never sits in memory whole
+HASH_ATTEMPTS = 3  # a file that changes while it's read is read again from the start, this many reads in all
+
+
+class FileChanging(OSError):
+    """Raised by blob_hash when a file kept changing while it was read, HASH_ATTEMPTS times in a row, or by
+    blob_hash or team.fingerprint when a moved-file search's ReadLimit had no room for a read. Nothing is known
+    about its contents: a search skips it (an OSError), and content_hashes reports CHANGING if asked."""
+
+
+class ReadLimit:
+    """The `stop` a moved-file search gives blob_hash or team.fingerprint for one file. Called between chunks, it
+    says whether the search's time is up. Its `spend(size)` is asked with each read's size, from the fstat of the
+    file as opened, before anything is read: a read it refuses raises FileChanging. (It rides on `stop` so the
+    two-argument _blob_hash_now(path, stop) keeps its shape.)"""
+
+    def __init__(self, stop, spend):
+        self.stop, self.spend = stop, spend
+
+    def __call__(self) -> bool:
+        return self.stop()
 
 
 def blob_hash(path: Path, stop=None) -> str:
     """The same hash `git hash-object` gives for a file's contents, computed directly, so it works without git.
     `stop`, if given, is asked between chunks; when it says so, OutOfTime is raised (a moved-file search's
-    deadline)."""
-    return stat_cached("blob", path, lambda: _blob_hash_now(path, stop))
+    deadline). A file that changes while it's read is read again, at most HASH_ATTEMPTS reads in all, and then
+    raises FileChanging. If `stop` is a ReadLimit, every read is checked against its byte budget first."""
+    return stat_cached("blob", path, lambda: _blob_hash_settled(path, stop))
+
+
+def _blob_hash_settled(path: Path, stop=None) -> str:
+    # Each read is a chunked, stop-checked _blob_hash_now. Never a whole-file read: a file being written could be
+    # any size by then, and reading it whole would skip both the search's deadline and its byte budget.
+    for _ in range(HASH_ATTEMPTS):
+        digest = _blob_hash_now(path, stop)
+        if digest:
+            return digest
+    raise FileChanging(f"{path} kept changing while it was hashed")
 
 
 def _blob_hash_now(path: Path, stop=None) -> str:
+    """One read of the file, at most the size fstat gave when it was opened: its blob hash, or "" if the size
+    changed during the read (it came up short, or there was more after it). A ReadLimit `stop` is asked for that
+    size before anything is read; FileChanging is raised if it says no."""
     with open(path, "rb") as f:
         size = os.fstat(f.fileno()).st_size
+        if isinstance(stop, ReadLimit) and not stop.spend(size):
+            raise FileChanging(f"{path} changed size, and the search has no room to read it at its new size")
         h = hashlib.sha1(b"blob %d\0" % size)
         read = 0
-        while True:
-            chunk = f.read(HASH_CHUNK)
+        while read < size:
+            chunk = f.read(min(HASH_CHUNK, size - read))
             if not chunk:
                 break
             read += len(chunk)
             h.update(chunk)
             if stop is not None and stop():
                 raise OutOfTime()
-    if read != size:  # it changed while being read: hash it the simple way
-        data = path.read_bytes()
-        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+        if read != size or f.read(1):
+            return ""
     return h.hexdigest()
 
 
@@ -451,9 +486,20 @@ def stat_cached(kind: str, path: Path, compute) -> str:
     return value
 
 
-def content_hashes(paths: List[str], root: Optional[Path] = None) -> dict:
+CHANGING = "changing"  # content_hashes(changing=True): a file that kept changing while it was hashed (FileChanging)
+
+
+class FileBusy(ValueError):
+    """Raised by link_files when a linked file kept changing while it was hashed: nothing may be saved with a hash
+    that isn't the file's. The message says so and asks to try again."""
+
+
+def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool = False) -> dict:
     """link -> hash of what it points at now, or "missing". A whole file gets its git blob hash; a part of a file
-    ("a.py#product", see team.split_link) gets the same 12-hex hash of that part that team memories use."""
+    ("a.py#product", see team.split_link) gets the same 12-hex hash of that part that team memories use.
+    A file that kept changing while it was read (FileChanging) is "missing", like any file that can't be read,
+    unless the caller asks for `changing`: then it's CHANGING. Only callers that handle it ask (check_staleness,
+    link_files, confirm, Mender's rules)."""
     from . import team  # team imports this module
     root = root or repo_root()
     result = {}
@@ -464,8 +510,8 @@ def content_hashes(paths: List[str], root: Optional[Path] = None) -> dict:
                 result[p] = "missing"
             else:
                 result[p] = team._now(root, p) if name else blob_hash(root / path)
-        except OSError:
-            result[p] = "missing"
+        except OSError as e:
+            result[p] = CHANGING if changing and isinstance(e, FileChanging) else "missing"
     return result
 
 
@@ -504,7 +550,11 @@ def link_files(paths: List[str], root: Optional[Path] = None) -> str:
     snapshot of their contents."""
     root = root or repo_root()
     rel = [relative(p, root) for p in paths if p.strip()]
-    hashes = content_hashes(rel, root)
+    hashes = content_hashes(rel, root, changing=True)
+    busy = [p for p in rel if hashes[p] == CHANGING]
+    if busy:  # never save "missing" (or a guess) for a file that's there: the memory would be flagged for nothing
+        raise FileBusy(f"Not saved: {' and '.join(busy)} {'is' if len(busy) == 1 else 'are'} being written right "
+                       f"now; try again in a moment. Nothing changed.")
     return ",".join(f"{p}@{hashes[p]}" for p in rel)
 
 
@@ -557,11 +607,13 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
             linked.append((mid, text, entries))
     if not linked:
         return newly_stale
-    current = content_hashes(sorted({link for _, _, entries in linked for link, _ in entries}), root)
+    current = content_hashes(sorted({link for _, _, entries in linked for link, _ in entries}), root, changing=True)
     from . import team
     with team.search_pass():  # one time and size budget for every moved file this check looks for
         for mid, text, entries in linked:
-            changed = [(link, saved) for link, saved in entries if current.get(link) != saved]
+            # A file being written as it was read (CHANGING) keeps its saved hash for this check: the next one
+            # decides. Flagging it now could call a memory outdated over a half-written file.
+            changed = [(link, saved) for link, saved in entries if current.get(link) not in (saved, CHANGING)]
             if changed:
                 what = ", ".join(what_happened(link, saved, current.get(link), root) for link, saved in changed)
                 run("MEM.STATUS", mid, "stale", "REASON", f"{what} {FILE_CHANGE}")
@@ -576,7 +628,8 @@ class LinkGone(ValueError):
 def confirm(memory_id: str, root: Optional[Path] = None) -> Optional[bool]:
     """Marks a memory still true and re-links it to the current versions of its files, following a file that
     was renamed or moved. Returns whether it has linked files, or None if there's no such memory. Raises
-    LinkGone, changing nothing, if a linked file or part is gone and wasn't found elsewhere."""
+    LinkGone, changing nothing, if a linked file or part is gone and wasn't found elsewhere, and FileBusy if one is
+    being written right now."""
     r = run("MEM.GET", memory_id)
     if r is None:
         return None
@@ -586,11 +639,13 @@ def confirm(memory_id: str, root: Optional[Path] = None) -> Optional[bool]:
     from . import team
     with team.search_pass():
         for link, saved in entries:
-            if content_hashes([link], root)[link] == "missing":
+            # A file being written (CHANGING) isn't gone, so it's never looked for elsewhere: link_files refuses it
+            # below. Only a file that's really missing is followed to where it moved.
+            if content_hashes([link], root, changing=True)[link] == "missing":
                 link = moved_to(link, saved, root) or link
             files.append(link)
     files = list(dict.fromkeys(files))
-    now = content_hashes(files, root)
+    now = content_hashes(files, root, changing=True)  # a file being written isn't gone: link_files refuses it below
     gone = [shown_link(link, root) for link in files if now[link] == "missing"]
     if gone:
         raise LinkGone(f"{memory_id} depends on {', '.join(gone)}, which no longer exists. Nothing changed. If the "
@@ -616,13 +671,49 @@ TEAM_MOVED = "moved to team memory"  # team.MOVED: why a personal memory was ret
 
 
 def add_memory(project: str, fact: str, linked_files: str = "", source: str = "",
-               vector: Optional[List[str]] = None) -> tuple:
+               vector: Optional[List[str]] = None, replaces: str = "") -> tuple:
     """Saves a memory for a project. linked_files is "path@hash,..." as link_files returns.
-    Returns the engine's (id, outcome, related id). Used by the remember tool and the dashboard."""
+    replaces: the id this memory replaces. The engine stores it (never merging it as a duplicate), records no conflict
+    with that id and retires it as superseded, all in one command; it refuses with "REPLACES: ..." and stores nothing
+    if the id doesn't exist, is in another project or is already superseded. Returns the engine's (id, outcome,
+    related id). Used by the remember tool and the dashboard."""
     args = ["MEM.ADD", project, fact, "SOURCE", source or config.SOURCE, "SESSION", SESSION]
     if linked_files:
         args += ["FILES", linked_files]
+    if replaces:
+        args += ["REPLACES", replaces]
     return tuple(run(*args, "VECTOR", *(vector or embed(fact))))
+
+
+# What remember says when the engine was started by an older Mnemolith and answers MEM.ADD ... REPLACES with
+# "unknown option". `mnemolith start` restarts an engine left running by another version (engine.needs_upgrade).
+OLD_ENGINE = ("Not saved: the running Mnemolith engine is older than this Mnemolith and can't save a replacement "
+              "yet; nothing was stored or retired. Tell the user to restart it: run `mnemolith start` in a terminal "
+              "(it restarts an engine left running by an older version, keeping every memory), then try again.")
+
+
+def _replace_problem(old_id: str) -> str:
+    """Why remember(replaces=old_id) can't go ahead, or "" if it can. Checked before anything is saved, so a save
+    with replaces= either stores the fact and retires old_id, or does neither."""
+    r = run("MEM.GET", old_id)
+    if r is None:
+        return (f"Not saved: replaces=\"{old_id}\" doesn't exist, so nothing was retired or stored. "
+                f"Check the id with recall.")
+    old = dict(zip(r[0::2], r[1::2]))
+    if old.get("project") != project_name():
+        return (f"Not saved: {old_id} belongs to another project ({old.get('project')}), so it can't be replaced "
+                f"from here; nothing was stored.")
+    if old.get("status") == "superseded":
+        # Already replaced: the memory that replaced it is the current version, and retiring old_id again would leave
+        # that one active next to the new fact. A stale memory (its files changed, or marked outdated) is replaced as
+        # usual: that's how it gets fixed.
+        reason = status_reason(old_id)
+        newer = re.match(r"replaced by (m\d+)", reason)
+        hint = (f"If your fact updates that one, pass replaces=\"{newer.group(1)}\"; otherwise save it without "
+                f"replaces." if newer else "Save it without replaces, or with the id of the memory it updates.")
+        return (f"Not saved: {old_id} is already retired ({reason or 'no reason recorded'}), so nothing was stored. "
+                f"{hint}")
+    return ""
 
 
 def past_versions(project: str, vector: List[str], limit: int = 3) -> List[str]:
@@ -710,17 +801,33 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
     if problem:
         return f"Not saved: {problem}"
     try:
+        replaces = replaces.strip()
+        if replaces:
+            problem = _replace_problem(replaces)
+            if problem:
+                return problem
         vector = embed(fact)
-        linked = link_files(files) if files else ""
-        mem_id, outcome, related = add_memory(project_name(), fact, linked, vector=vector)
+        try:
+            linked = link_files(files) if files else ""
+        except FileBusy as e:
+            return str(e)
+        try:
+            mem_id, outcome, related = add_memory(project_name(), fact, linked, vector=vector,
+                                                  **({"replaces": replaces} if replaces else {}))
+        except redis.ResponseError as e:
+            if replaces and "unknown MEM.ADD option" in str(e) and "REPLACES" in str(e):
+                return OLD_ENGINE
+            if replaces and str(e).startswith("REPLACES:"):  # changed since the check above, e.g. retired meanwhile
+                return (f"Not saved: {replaces} changed while saving ({str(e)[len('REPLACES: '):]}), so nothing was "
+                        f"stored or retired. Check it with recall and try again.")
+            raise
         if linked and git_toplevel() is None:  # a plain folder is recorded once it has a memory with linked files
             _remember_folder_location(project_name(), repo_root())
         if outcome == "duplicate":
             return f"Already known as {mem_id}; noted that it came up again. Nothing new was stored."
         reply = f"Saved as {mem_id}."
-        if replaces:
-            reply += " " + replace_memory(replaces, mem_id)
-            return reply
+        if replaces:  # the engine retired it in the same command (MEM.ADD ... REPLACES)
+            return reply + f" {replaces} retired; {mem_id} replaces it."
         # Similarity can't tell "same fact" from "same topic" (the scores overlap, see config.SAME_FACT_SIMILARITY)
         # or "contradicts" from "related", so the fact is always saved and the closest memories are shown for the
         # AI to judge: close ones as possible duplicates of the new copy, the rest as memories it may replace.
@@ -1043,7 +1150,7 @@ def confirm_memory(memory_id: str) -> str:
         linked = confirm(memory_id)
     except EngineDown as e:
         return store_down(e)
-    except LinkGone as e:
+    except (LinkGone, FileBusy) as e:
         return str(e)
     if linked is None:
         return f"No memory with id {memory_id}."
