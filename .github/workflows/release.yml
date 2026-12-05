@@ -1,4 +1,4 @@
-# Releases a new version when a version tag is pushed:
+# Releases a new version when a version tag (v followed by a digit, like v0.2.2) is pushed:
 #
 #   git tag v0.2.2 && git push --tags
 #
@@ -13,7 +13,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]*"]
 
 permissions:
   contents: read
