@@ -85,7 +85,7 @@ def cmd_setup(args) -> int:
         print("\n" + connect.generic_instructions())
     failed = []
     for tool in tools:
-        done, message = connect.CONNECTORS[tool]()
+        done, message = _connect_tool(tool, args)
         _say(OK if done else FAIL, message)
         if not done:
             failed.append(tool)
@@ -94,7 +94,7 @@ def cmd_setup(args) -> int:
               f"`mnemolith connect {' '.join(failed)}`.")
         return 1
 
-    print("\nDone. Open your AI tool in any git repo and try:\n"
+    print("\nDone. Open your AI tool in any project folder and try:\n"
           '  "Remember that our tests need DOCKER_HOST set. It depends on docker-compose.yml."\n'
           "Then, in a new session:\n"
           '  "How do I run the tests?"\n'
@@ -132,13 +132,17 @@ def _setup_mender(args) -> None:
 def cmd_mender(args) -> int:
     from . import mender
     if args.action == "revert":
-        from .server import EngineDown, git_toplevel, project_name, store_down
+        from .server import EngineDown, project_name, repo_root, root_for_save, store_down
         if not args.id:
             print("Which fix? Pass the id of the memory Mender saved, e.g. `mnemolith mender revert m7` "
                   "(see `mnemolith list`).")
             return 1
+        down = root_for_save()
+        if down:
+            print(down)
+            return 1
         try:
-            print(mender.revert(project_name(), args.id, git_toplevel())["message"])
+            print(mender.revert(project_name(), args.id, repo_root())["message"])
         except mender.Refused as e:
             print(e)
             return 1
@@ -169,14 +173,14 @@ def cmd_mender(args) -> int:
 def cmd_mend(args) -> int:
     """Drafts fixes for this project's stale memories now and lists them."""
     from . import mender
-    from .server import EngineDown, check_staleness, git_toplevel, project_name, run, store_down
+    from .server import EngineDown, check_staleness, git_toplevel, project_name, repo_root, run, store_down
     if not config.mender_enabled():
         print("Mender is off. Turn it on with `mnemolith mender on`.")
         return 1
-    root = git_toplevel()
-    if root is None:
-        print("This folder isn't in a git repo, so Mender can't compare file versions here.")
-        return 1
+    root = repo_root()
+    if git_toplevel() is None:  # mender.refresh drafts no rule drafts there and keeps your AI tool's
+        print("This folder isn't in a git repo, so Mender's rules can't draft fixes here: they compare the saved "
+              "version of each file from git history. Your AI tool can still draft them (propose_fix).\n")
     try:
         check_staleness()
         project = project_name()
@@ -248,10 +252,10 @@ def cmd_status(args) -> int:
         waiting = 0
         if state == "ours":
             from . import mender
-            from .server import check_staleness, git_toplevel
+            from .server import check_staleness, repo_root
             try:  # check the files first, so this counts drafts for what's stale right now
                 check_staleness()
-                mender.refresh(project, git_toplevel())
+                mender.refresh(project, repo_root())
             except Exception:
                 pass
             waiting = mender.waiting(project)
@@ -260,6 +264,31 @@ def cmd_status(args) -> int:
     else:
         print("Mender: off (turn on with `mnemolith mender on`)")
     return 0
+
+
+def _desktop_folder(args) -> str:
+    """The folder Claude Desktop's memories belong to: --folder, else asked (in a terminal), else "", which keeps
+    the folder Claude Desktop already has, or for a new entry the home folder and the "claude-desktop" project."""
+    if getattr(args, "folder", None):
+        return args.folder
+    if not sys.stdin.isatty():
+        return ""
+    from pathlib import Path
+    current = connect.claude_desktop_folder()
+    keep = (f"Press Enter to keep {current}: " if current and current != str(Path.home()) else
+            "Press Enter for your home folder (project \"claude-desktop\"): ")
+    try:
+        answer = input("         Claude Desktop isn't opened in a project folder. Which folder should its memories "
+                       "belong to?\n         " + keep)
+    except EOFError:
+        return ""
+    return answer.strip()
+
+
+def _connect_tool(tool: str, args):
+    if tool == "claude-desktop":
+        return connect.CONNECTORS[tool](_desktop_folder(args))
+    return connect.CONNECTORS[tool]()
 
 
 def cmd_connect(args) -> int:
@@ -273,10 +302,14 @@ def cmd_connect(args) -> int:
         return 1
     failed = False
     for tool in tools:
-        done, message = connect.CONNECTORS[tool]()
+        done, message = _connect_tool(tool, args)
         _say(OK if done else FAIL, message)
         failed |= not done
     return 1 if failed else 0
+
+
+FOLDER_HELP = ("Claude Desktop only: the project folder its memories belong to (asked if not given; "
+               "default: your home folder, project \"claude-desktop\")")
 
 
 def cmd_doctor(args) -> int:
@@ -310,15 +343,17 @@ def cmd_doctor(args) -> int:
         _say(WARN, "Embedding model not downloaded yet; it downloads on first use (about 90 MB).")
     for tool in connect.TOOLS:
         if connect.CHECKS[tool]():
-            _say(OK, f"Connected to {tool}")
+            folder = connect.claude_desktop_folder() if tool == "claude-desktop" else ""
+            _say(OK, f"Connected to {tool}" + (f" (its folder: {folder})" if folder else ""))
         elif tool in connect.detected():
             _say(WARN, f"{tool} is installed but not connected. Run `mnemolith connect {tool}`.")
     _say(OK, "Mender is on: stale memories get drafted fixes to approve in `mnemolith ui`" if config.mender_enabled()
          else "Mender is off (optional: `mnemolith mender on` drafts fixes for stale memories)")
     from .server import git_toplevel, project_name
     top = git_toplevel()
-    _say(OK if top else WARN, f"This folder's project: {project_name()}"
-         + ("" if top else " (not a git repo, so memories can't be linked to file versions here)"))
+    _say(OK, f"This folder's project: {project_name()}"
+         + ("" if top else " (a plain folder, not a git repo: memories and links work; Mender's rules can't draft "
+                           "fixes here, because they need git history, but your AI tool can)"))
     print("\nEverything looks good." if problems == 0 else
           f"\n{problems} problem(s) to fix above. Still stuck? Tell us: {config.CONTACT_URL}")
     return 1 if problems else 0
@@ -575,7 +610,8 @@ def _team_root():
     from . import repos
     root = repos.git_top(Path.cwd())
     if root is None:
-        print("This folder isn't in a git repo. Team memory lives in a repo, so your team gets it with the code.")
+        print("This folder isn't in a git repo. Team memory needs one: it's kept as files in the repo, so your team "
+              "gets it with the code. Your own memories work in any folder.")
     return root
 
 
@@ -1038,11 +1074,13 @@ def main(argv=None) -> None:
     g.add_argument("--mender", dest="mender", action="store_true", default=None,
                    help="turn on Mender (drafted fixes for stale memories) without asking")
     g.add_argument("--no-mender", dest="mender", action="store_false", help="leave Mender off without asking")
+    p.add_argument("--folder", metavar="path", help=FOLDER_HELP)
     p.set_defaults(func=cmd_setup)
     p = sub.add_parser("connect", help="connect AI tools: claude-code, claude-desktop, cursor, codex")
     p.add_argument("tools", nargs="*", metavar="tool",
                    help="which tools to connect (default: every supported tool found)")
     p.add_argument("--print", action="store_true", help="print config for any other MCP tool instead")
+    p.add_argument("--folder", metavar="path", help=FOLDER_HELP)
     p.set_defaults(func=cmd_connect)
     sub.add_parser("start", help="start the engine in the background").set_defaults(func=cmd_start)
     sub.add_parser("stop", help="stop the engine").set_defaults(func=cmd_stop)

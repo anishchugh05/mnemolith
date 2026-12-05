@@ -249,18 +249,72 @@ def cursor_connected() -> bool:
 
 # ---------- Claude Desktop ----------
 
-def _desktop_entry() -> dict:
+def _desktop_entry(folder: str = "") -> dict:
+    """Claude Desktop isn't opened in a folder, so its entry names one: the project folder chosen at setup
+    (the project is named after it, like any other), or by default the home folder, project "claude-desktop"."""
+    if folder:
+        return _server_entry("claude-desktop", folder)
     entry = _server_entry("claude-desktop", str(Path.home()))
     entry["env"]["MNEMOLITH_PROJECT"] = DESKTOP_PROJECT
     return entry
 
 
-def connect_claude_desktop() -> Tuple[bool, str]:
+def _desktop_env() -> dict:
+    """The env of Claude Desktop's current Mnemolith entry, or {} if it has none."""
+    data, _ = _read_json(claude_desktop_config())
+    try:
+        env = data["mcpServers"][NAME].get("env") or {}
+        return env if isinstance(env, dict) else {}
+    except (KeyError, TypeError, AttributeError):
+        return {}
+
+
+def connect_claude_desktop(folder: str = "") -> Tuple[bool, str]:
+    """Connects Claude Desktop. With `folder`, its memories belong to that folder's project: the folder is added
+    to Mnemolith like `mnemolith add` (which refuses a different folder with the same name) and becomes the root
+    its links are relative to. Without one, a reconnect keeps the folder and project the entry already has; only
+    a new entry gets the default (the home folder, project "claude-desktop")."""
     path = claude_desktop_config()
-    return _connect_json(path, _desktop_entry(), "Claude Desktop",
+    if not folder:
+        old = _desktop_env()
+        if old.get("MNEMOLITH_REPO") and not old.get("MNEMOLITH_PROJECT"):
+            kept = old["MNEMOLITH_REPO"]
+            return _connect_json(path, _desktop_entry(kept), "Claude Desktop",
+                                 f"Claude Desktop: connected ({path}). Quit and reopen Claude Desktop to pick it up. "
+                                 f"Its memories go in the project \"{Path(kept).name}\", and can be tied to any "
+                                 f"file in {kept}.")
+        entry = _desktop_entry()
+        if old.get("MNEMOLITH_REPO"):
+            entry["env"]["MNEMOLITH_REPO"] = old["MNEMOLITH_REPO"]
+        if old.get("MNEMOLITH_PROJECT"):
+            entry["env"]["MNEMOLITH_PROJECT"] = old["MNEMOLITH_PROJECT"]
+        project, where = entry["env"]["MNEMOLITH_PROJECT"], entry["env"]["MNEMOLITH_REPO"]
+        where = "your home folder" if where == str(Path.home()) else where
+        return _connect_json(path, entry, "Claude Desktop",
+                             f"Claude Desktop: connected ({path}). Quit and reopen Claude Desktop to pick it up. "
+                             f"Its memories go in the project \"{project}\", and can be tied to any file in "
+                             f"{where}.")
+    from . import engine, repos
+    try:
+        engine.ensure_running()
+        added = repos.add(folder)
+    except repos.RepoError as e:
+        return False, f"Claude Desktop: not connected. {e}"
+    except Exception as e:
+        return False, f"Claude Desktop: not connected. Couldn't add {folder} to Mnemolith ({e})."
+    return _connect_json(path, _desktop_entry(added["path"]), "Claude Desktop",
                          f"Claude Desktop: connected ({path}). Quit and reopen Claude Desktop to pick it up. "
-                         f"Its memories go in the project \"{DESKTOP_PROJECT}\", and can be tied to any file in "
-                         f"your home folder.")
+                         f"Its memories go in the project \"{added['name']}\", and can be tied to any file in "
+                         f"{added['path']}.")
+
+
+def claude_desktop_folder() -> str:
+    """The folder Claude Desktop's memories belong to (its MNEMOLITH_REPO), or "" if it isn't connected."""
+    data, _ = _read_json(claude_desktop_config())
+    try:
+        return str(data["mcpServers"][NAME]["env"].get("MNEMOLITH_REPO", ""))
+    except (KeyError, TypeError, AttributeError):
+        return ""
 
 
 def disconnect_claude_desktop() -> Tuple[bool, str]:

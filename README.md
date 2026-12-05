@@ -164,7 +164,7 @@ pip install mnemolith        # Python 3.11+
 
 `setup` starts the engine in the background, downloads the embedding model once (about 90 MB), and connects every
 supported AI tool it finds on your machine: **Claude Code, Claude Desktop, Cursor, and Codex**. That's it. Open your
-AI tool in any git repo and try:
+AI tool in any project folder, a git repo or not, and try:
 
 > Remember that our tests need DOCKER_HOST set. It depends on docker-compose.yml.
 
@@ -188,9 +188,18 @@ nothing is installed system-wide, and `mnemolith uninstall` removes it.
 Already keep notes for your AI in `CLAUDE.md`, `AGENTS.md`, or Cursor rules? Run `mnemolith import` in the repo
 (or use **Import notes** in the dashboard) to turn them into memories, linked to the files they mention.
 
-Memories are kept per project, named after the git repo's folder, so different projects don't mix. For now, two repos
-with the same folder name (say, two called `backend`) share one memory. Everything stays on your machine: the engine
-only accepts connections from it, and your memories live in `~/.mnemolith`.
+Memories are kept per project, named after the project's folder, so different projects don't mix. In a git repo
+that's the repo's top folder. Any other folder works too: there it's the nearest folder you added to Mnemolith
+(`mnemolith add`, the dashboard, or Claude Desktop's `--folder`), else the folder your AI tool was opened in. The
+dashboard also learns where a plain folder is once a memory with linked files is saved there, but a folder recorded
+that way doesn't take in the folders below it until you add it. For now, two projects with the same folder name
+(say, two called `backend`) share one memory. Everything stays on your machine: the engine only accepts
+connections from it, and your memories live in `~/.mnemolith`.
+
+Claude Desktop isn't opened in a folder, so `setup` and `mnemolith connect claude-desktop`, run in a terminal, ask
+which folder its memories belong to (or take `--folder <path>`). That folder is added like `mnemolith add`, and links
+are relative to it. Press Enter instead and its memories share one project, `claude-desktop`, linked to files in your
+home folder. `mnemolith doctor` shows the folder it uses.
 
 The engine has no password, so any program running on your computer can read or change memories. Your AI tools treat
 memories as project instructions, so review new ones in `mnemolith ui` the way you'd review a change to `CLAUDE.md`.
@@ -198,7 +207,7 @@ memories as project instructions, so review new ones in `mnemolith ui` the way y
 | Command | What it does |
 |---|---|
 | `mnemolith setup` | One-time setup: engine, model, and AI tools |
-| `mnemolith add` | Adds the repo you're in (or a path) so the dashboard can check its files; the dashboard can also find and add repos for you |
+| `mnemolith add` | Adds the project folder you're in (or a path: a git repo or any folder) so the dashboard can check its files; the dashboard can also find git repos and add them for you |
 | `mnemolith ui` | Opens the dashboard: see what your AI remembers, and confirm, fix or retire memories whose files changed |
 | `mnemolith import` | Turns the notes in `CLAUDE.md`, `AGENTS.md`, and Cursor rules into memories; shows them first and asks |
 | `mnemolith remove` | Removes a project (default: the one you're in), like **Remove project** in the dashboard: its memories are retired, not deleted |
@@ -207,8 +216,8 @@ memories as project instructions, so review new ones in `mnemolith ui` the way y
 | `mnemolith doctor` | Checks everything and tells you how to fix what's wrong |
 | `mnemolith list` / `recall "query"` / `explain m1` | Look at memories from the terminal |
 | `mnemolith sync` | Writes current memories into `AGENTS.md` / `CLAUDE.md` |
-| `mnemolith mender on` / `off` | Turns [Mender](#mender-drafted-fixes-for-stale-memories) on or off; `mnemolith mend` drafts fixes for this repo now |
-| `mnemolith connect cursor` | Connects one tool: `claude-code`, `claude-desktop`, `cursor` or `codex` (`--print` shows config for any other MCP tool) |
+| `mnemolith mender on` / `off` | Turns [Mender](#mender-drafted-fixes-for-stale-memories) on or off; `mnemolith mend` drafts fixes for this project now |
+| `mnemolith connect cursor` | Connects one tool: `claude-code`, `claude-desktop`, `cursor` or `codex` (`--print` shows config for any other MCP tool; `--folder <path>` picks Claude Desktop's project folder) |
 | `mnemolith start` / `stop` | Runs or stops the engine (it also starts on its own when a tool needs it) |
 | `mnemolith uninstall` | Disconnects your AI tools, stops the engine, and asks before deleting memories |
 
@@ -234,6 +243,12 @@ optional part of Mnemolith, drafts that for you. `mnemolith setup` asks whether 
   based on. Approve it, edit it, or dismiss it. Approving is refused if the files changed again after the draft was
   made (it would be based on old code), and if the memory was already settled some other way.
 
+The rules need git history, because they compare the saved version of each file with now. In a folder that isn't a
+git repo they draft nothing, and `mnemolith mend` says so; your AI tool still drafts fixes there with `propose_fix`.
+The rules also never compare files that aren't text (PDFs, Office files, images, anything with a NUL byte in its
+first 8 KB): such a memory waits for you or your AI tool, and the evidence says "report.pdf changed (binary file, not
+compared)".
+
 Changed your mind? Approving shows an Undo, and any fix can be reverted later from the memory's details in the
 dashboard (**Revert this fix**) or with `mnemolith mender revert m7`: the old memory comes back for you to decide,
 and Mender won't suggest the same fix again unless the files change. `mnemolith status` and your AI tool tell you
@@ -245,14 +260,15 @@ your AI tool sees flagged team memories in `list_stale` and drafts with `propose
 on your computer. Approving one in the dashboard's Team memory section rewords or confirms the memory's file, which you
 review and commit like any change; the file records that Mender suggested it.
 
-`mnemolith mend` drafts fixes for the repo you're in and lists them.
+`mnemolith mend` drafts fixes for the project you're in and lists them (rule drafts only in a git repo).
 
 ## Team memory
 
 What one person teaches their AI, every teammate's AI knows. [Watch the 70-second video](https://mnemolith.dev/team.html#video)
 (with sound).
 
-Each person keeps their own memories, and each repo can have one shared team memory, kept as plain files in the repo:
+Each person keeps their own memories, and each repo can have one shared team memory, kept as plain files in the repo.
+Team memory needs a git repo, because your team gets it with the code; your own memories work in any folder.
 
 ```
 .mnemolith/team/README.md               what this folder is, for reviewers
@@ -418,8 +434,21 @@ re-hashes the handful of linked files before every search.
 That is for a whole file. Your AI can also link a part of one, as `path#symbol` (a function, say). It is stored as
 `path#symbol@<hash of the part>`, a 12-character hash of that part only, so an edit elsewhere in the file doesn't
 flag the memory, and one that removes the part says `` `symbol` is no longer in path``. A symbol that contains `,`
-or `@` is refused. If a linked file is gone, Mnemolith looks for where it went: a file with the same contents, or the
-only file with the same name. A part link is also matched by an identical part. `confirm` then relinks the memory.
+or `@` is refused. Parts work only in text files: `report.pdf#Intro` is refused, with a note to link the whole file.
+
+Any file type can be linked as a whole file (a PDF, a `.docx`, an `.xlsx`, an image), and an edit to it flags the
+memory, because the fingerprint is of its bytes. A known limit: re-saving a `.docx` or `.xlsx` without changing
+anything can still change its bytes, and then its memories are flagged.
+
+If a linked file is gone, Mnemolith looks for where it went: a file with the same contents, or the only file with the
+same name. A part link is also matched by an identical part. `confirm` then relinks the memory. Files over 512 KB are
+compared by contents only if they aren't text. In a git repo the search covers the files git lists; in any other
+folder it walks the folder, at most 4,000 files, skipping hidden and build folders such as `node_modules`. However
+many linked files are missing, one check spends at most 2 seconds and 200 MB of big files comparing contents, and a
+walk of a folder stops after 2 seconds. In a git repo, two steps aren't counted in those 2 seconds: asking git for its
+list of files, which can take up to 10 seconds, and checking that each listed file still exists before the first
+4,000 are kept.
+
 Mender can draft a fix for a part link only when the version the memory was saved against was committed and is within
 the file's last 200 commits, because it finds the old part in git history.
 

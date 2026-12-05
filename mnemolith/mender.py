@@ -112,6 +112,20 @@ def _label(root: Path, link: str) -> str:
     return team.describe(link, root)
 
 
+BINARY_NOTE = "binary file, not compared"
+
+
+def _binary_changed(root: Path, path: str, saved: str) -> bool:
+    """Whether `path` is a file that isn't text (team.is_binary: a document, picture, archive, or anything with a
+    NUL byte) and differs from the saved version. The rules don't compare such files line by line: decoded bytes
+    say nothing about a fact, so the memory is left for a decision."""
+    from . import team
+    p = _inside(root, path)
+    if p is None or not p.is_file() or not team.is_binary(p):
+        return False
+    return server.content_hashes([path], root)[path] != saved
+
+
 def get_memory(memory_id: str) -> Optional[dict]:
     got = server.run("MEM.GET", memory_id)
     return _pairs(got) if got else None
@@ -160,9 +174,13 @@ def _inside(root: Path, path: str) -> Optional[Path]:
 
 def find_move(root: Path, path: str, blob: str) -> Optional[str]:
     """Where a missing file went: another file with exactly the saved contents, or git's own rename detection
-    (for files that were moved and edited). Returns the new repo-relative path, or None."""
+    (for files that were moved and edited). Returns the new repo-relative path, or None. In a plain folder (no
+    git), only the same contents count, among the folder's files (team.files_in)."""
     if blob and blob != "missing":
-        for line in (_git(root, "ls-files", "-s") or "").splitlines():
+        index = _git(root, "ls-files", "-s")
+        if index is None and server.git_top_of(root) is None:
+            return _same_contents_in_folder(root, path, blob)
+        for line in (index or "").splitlines():
             meta, _, other = line.partition("\t")
             parts = meta.split()
             if len(parts) >= 2 and parts[1] == blob and other != path and (root / other).is_file():
@@ -178,6 +196,17 @@ def find_move(root: Path, path: str, blob: str) -> Optional[str]:
         if len(cols) == 3 and cols[0].startswith("R") and cols[1] == path:
             return cols[2]
     return None
+
+
+def _same_contents_in_folder(root: Path, path: str, blob: str) -> Optional[str]:
+    """A plain folder's file with the saved contents (git blob hash `blob`): same name first, then same suffix,
+    then the rest, within team's time and size budgets (shared with the search_pass it's in, if any)."""
+    from . import team
+    budget = team._budget()
+    files = [f for f in budget.files(root) if f != path]
+    name, suffix = Path(path).name, Path(path).suffix
+    pool = sorted(files, key=lambda f: (Path(f).name != name, Path(f).suffix != suffix))
+    return team.same_contents(root, pool, blob, server.blob_hash, budget)
 
 
 # ---------- the rules ----------
@@ -363,6 +392,8 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
                 [(Path(path).name, Path(moved).name)] if Path(path).name != Path(moved).name else []))
             swaps_used += used
             touched |= new_text != before
+            if _binary_changed(root, moved, saved):
+                return None  # moved and changed, and not text: needs judgment (change_evidence says so)
             # the moved file may also have been edited
             old_body, new_body = old_version(root, saved), current_version(root, moved)
             if old_body is not None and new_body is not None:
@@ -375,6 +406,8 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
                 swaps_used += verdict["swaps"]
                 evidence += verdict["evidence"]
             continue
+        if _binary_changed(root, path, saved):
+            return None  # not text: the rules don't compare it, so it needs judgment (change_evidence says so)
         files.append(link)
         old_body, new_body = old_version(root, saved), current_version(root, path)
         if old_body is None or new_body is None:
@@ -506,10 +539,16 @@ def change_evidence(memory: dict, root: Path, limit: int = 8) -> List[dict]:
         if now is None and not (root / path).exists():
             moved = find_move(root, path, saved)
             out.append({"kind": "file", "label": f"{path} moved to {moved}" if moved else f"{path} was deleted", "detail": ""})
+            if moved and _binary_changed(root, moved, saved):
+                out.append({"kind": "file", "label": f"{moved} changed ({BINARY_NOTE})", "detail": ""})
+                continue
             moved_now = current_version(root, moved) if moved else None
             if old is not None and moved_now is not None:
                 gone = _part_versions(root, link, old, moved_now, moved)[2]
                 out += [gone] if gone else []
+            continue
+        if _binary_changed(root, path, saved):
+            out.append({"kind": "file", "label": f"{path} changed ({BINARY_NOTE})", "detail": ""})
             continue
         if old is None or now is None or old == now:
             continue
@@ -563,9 +602,12 @@ def drift_message(draft: dict) -> str:
 def refresh(project: str, root: Optional[Path]) -> Dict[str, dict]:
     """Drafts for this project's stale memories: drops drafts whose memory was settled some other way, redoes
     rule drafts whose files changed again, and drafts any new stale memory the rules can handle. Returns the
-    current drafts. Does nothing when Mender is off."""
+    current drafts. Does nothing when Mender is off. In a folder that isn't in a git repo the rules draft
+    nothing (they compare the saved version of each file from git history); AI tools' drafts are kept."""
     if not enabled():
         return {}
+    if root is not None and server.git_top_of(root) is None:
+        root = None
     drafts = load_drafts(project)
     before = json.dumps(drafts, sort_keys=True)
     stale = {}
@@ -602,7 +644,29 @@ QUOTE = re.compile(r'"([^"\n]{4,200})"|“([^”\n]{4,200})”|`([^`\n]{2,200})`
 
 def _in_repo(root: Path, needle: str) -> bool:
     out = _git(root, "grep", "-I", "-F", "-q", "-i", "--", needle)
+    if out is None and server.git_top_of(root) is None:
+        return _in_folder(root, needle)  # a plain folder (or no git)
     return out is not None
+
+
+def _in_folder(root: Path, needle: str) -> bool:
+    """Like `git grep -I -F -i` in a plain folder: whether a text file (team.files_in, not binary, at most
+    MAX_FILE_BYTES) holds `needle`, ignoring case. Stops at team's time budget."""
+    from . import team
+    deadline = team._clock() + team.SEARCH_SECONDS
+    want = needle.lower()
+    for f in team._listing(root, limit=team.MAX_MOVE_SEARCH, deadline=deadline)[0]:
+        if team._clock() > deadline:
+            break
+        target = root / f
+        try:
+            if target.stat().st_size > MAX_FILE_BYTES or team.is_binary(target):
+                continue
+            if want in target.read_bytes().decode("utf-8", errors="replace").lower():
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def ground(memory: dict, new_text: str, reason: str, root: Optional[Path]) -> List[str]:
@@ -647,7 +711,9 @@ def propose(memory_id: str, new_text: str, reason: str, still_true: bool, by: st
         return "Couldn't find this project's repo, so the draft can't be checked against the files."
     linked = [p for p, _ in _links(memory.get("files", ""))]
     paths = [server.relative(p, root) for p in (files or [])] or linked
-    problem = server.link_problem(paths, root)
+    # only links passed now are checked: a link already saved stays as it was (even a part of a document from
+    # before those were refused), so its memory can still be fixed
+    problem = server.link_problem(paths if files else [], root)
     if problem:
         return f"Not saved: {problem}"
     paths = [p for p in paths if _inside(root, _file_of(root, p)) is not None]
@@ -886,6 +952,8 @@ def describe_stale(project: str, root: Optional[Path], limit: int = 10) -> str:
                 if now is None and not (root / path).exists():
                     moved = find_move(root, path, saved)
                     lines.append(f"  {path}: deleted" + (f" (looks moved to {moved})" if moved else ""))
+                elif _binary_changed(root, path, saved):
+                    lines.append(f"  {path} changed ({BINARY_NOTE}): read it as it is now.")
                 elif old is None:
                     lines.append(f"  {_label(root, link)}: changed; the saved version isn't in git, so read the file "
                                  f"as it is now.")
@@ -1005,7 +1073,8 @@ def personal_as_memory(root: Path, memory: dict) -> dict:
 
 def _team_flagged(root: Path) -> Dict[str, object]:
     from . import team
-    return {m.id: m for m in team.current(root) if team.changed(m, root)}
+    with team.search_pass():  # one time and size budget for every moved file in the pass
+        return {m.id: m for m in team.current(root) if team.changed(m, root)}
 
 
 def refresh_team(project: str, root: Optional[Path]) -> Dict[str, dict]:
@@ -1146,6 +1215,8 @@ def describe_team_stale(project: str, root: Optional[Path], limit: int = 10) -> 
             old, now = old_version(root, saved), current_version(root, path)
             if now is None and not (root / path).exists():
                 lines.append(f"  {path}: deleted or moved")
+            elif _binary_changed(root, path, saved):
+                lines.append(f"  {path} changed ({BINARY_NOTE}): read it as it is now.")
             elif old is None:
                 lines.append(f"  {path}: changed; the confirmed version isn't in git history, so read the file as it is now.")
             elif now is not None and old != now:

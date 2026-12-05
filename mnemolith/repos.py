@@ -1,5 +1,6 @@
 """
-Finding and adding the git repos whose memories Mnemolith manages.
+Finding and adding the project folders whose memories Mnemolith manages: git repos, or any plain folder.
+Discovery only looks for git repos; any folder can be added by its path or with the folder picker.
 
 Adding a repo just records where it lives (mnemolith:repo:<project> -> folder), which lets the dashboard check
 its memories' files from anywhere. Nothing is read from the repo beyond git metadata; nothing leaves the machine.
@@ -99,6 +100,7 @@ def add(path: str) -> dict:
                         f"Projects are named after their folder, so rename one of the folders to keep both.")
     server.db().set(server.REPO_KEY + name, str(top))
     server.db().set(HIDDEN_KEY + name, "")  # adding a removed project back shows it again
+    server.db().set(server.AUTO_KEY + name, "")  # added on purpose: its subfolders now belong to it
     return {"name": name, "path": str(top), "github": github_remote(top)}
 
 
@@ -123,11 +125,11 @@ def pick_folder() -> Optional[str]:
         cmd = ["osascript", "-e", script]
     elif system == "Windows":
         ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-              "$d.Description = 'Choose a git repo to add to Mnemolith'; "
+              "$d.Description = 'Choose a project folder to add to Mnemolith'; "
               "if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }")
         cmd = ["powershell", "-NoProfile", "-Command", ps]
     else:
-        cmd = ["zenity", "--file-selection", "--directory", "--title=Choose a git repo to add to Mnemolith"]
+        cmd = ["zenity", "--file-selection", "--directory", "--title=Choose a project folder to add to Mnemolith"]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     except FileNotFoundError:

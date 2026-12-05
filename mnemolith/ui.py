@@ -414,8 +414,10 @@ def api_team(q, _body) -> dict:
             twin.setdefault(b.name, a.name)
     except Exception:
         twin = {}
+    with team.search_pass():  # one time and size budget for every moved file on the page
+        changes = {m.name: team.changed(m, repo) for m in mems if m.readable and not m.problem}
     for m in mems:
-        what = team.changed(m, repo) if m.readable and not m.problem else []
+        what = changes.get(m.name, [])
         item = {"id": m.id, "name": m.name, "text": m.one_line, "status": m.status, "author": m.meta.get("author", ""),
                 "created": m.meta.get("created", ""), "path": m.path.relative_to(repo).as_posix(),
                 "files": [{"path": p, "hash": fp} for p, fp in m.files], "changed": what,
@@ -450,7 +452,8 @@ def api_team(q, _body) -> dict:
 def api_team_join(_q, body) -> dict:
     repo = _team_repo(body)
     if repo_tools.git_top(repo) is None:
-        raise ApiError(409, "Team memory lives in a git repo, so your team gets it with the code. This folder isn't one.")
+        raise ApiError(409, "This folder isn't in a git repo. Team memory needs one: it's kept as files in the repo, "
+                            "so your team gets it with the code. Your own memories work in any folder.")
     result = team.init(repo)
     return {"message": "Started a team memory in this repo. Commit .mnemolith/team/, mnemolith.md and "
                        ".gitattributes when you're ready."

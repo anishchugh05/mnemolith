@@ -818,7 +818,7 @@ function renderAdd() {
   if (state.source === "github") {
     body = h("div", { class: "panel note" },
       h("p", {}, h("strong", {}, "GitHub is coming later. "), "Connecting GitHub will let a team share one project memory, and flag pull requests that would make memories stale before they merge."),
-      h("p", {}, "For now, add repos you’ve cloned on this computer. That’s where your AI tools actually work, so it’s where their memories live, and it means nothing ever leaves your machine."));
+      h("p", {}, "For now, add folders on this computer: repos you’ve cloned, or any other project folder. That’s where your AI tools actually work, so it’s where their memories live, and it means nothing ever leaves your machine."));
   } else {
     const pick = h("button", { class: "btn primary", type: "button", onclick: () => chooseFolder(pick) }, icon("folder", 14), " Choose a folder…");
     pick.style.display = "inline-flex"; pick.style.alignItems = "center"; pick.style.gap = "6px";
@@ -832,16 +832,16 @@ function renderAdd() {
     body = [
       h("div", { class: "toolbar" }, h("div", { class: "search" }, icon("search", 15), filterInput), pick),
       h("div", { id: "repo-list" }),
-      h("label", { class: "path-label", for: "path-input" }, "Or paste a project folder’s path"),
+      h("label", { class: "path-label", for: "path-input" }, "Or paste any folder’s path (a git repo or a plain folder)"),
       h("div", { class: "path-form" }, pathInput, addPath),
     ];
   }
   put(view,
     h("div", { class: "page-head" },
-      h("h1", { tabindex: "-1" }, state.firstRun ? "Pick the repos you work in" : "Add a project"),
+      h("h1", { tabindex: "-1" }, state.firstRun ? "Pick the projects you work in" : "Add a project"),
       h("p", { class: "lede", style: "margin-top:6px" }, state.firstRun
-        ? "Mnemolith keeps your AI tools’ memories per repo and checks them against the code. Add the repos you use with AI. Only their location is saved, and nothing leaves this computer."
-        : "Add a repo so its memories show up here and get checked against its files. Only its location is saved, and nothing leaves this computer.")),
+        ? "Mnemolith keeps your AI tools’ memories per project and checks them against its files. Add the git repos found below, or any folder (a git repo or not) with Choose a folder or its path. Only their location is saved, and nothing leaves this computer."
+        : "Add a project folder, a git repo or any other folder, so its memories show up here and get checked against its files. Only its location is saved, and nothing leaves this computer.")),
     sourceTabs, body);
   if (state.source === "local") renderRepoList();
 }
@@ -860,7 +860,7 @@ function renderRepoList() {
   const repos = state.discovered.filter((r) => !f || r.name.toLowerCase().includes(f) || r.path.toLowerCase().includes(f));
   if (!state.discovered.length) {
     put(box, h("div", { class: "panel note" }, h("p", {}, h("strong", {}, "No git repos found "),
-      "in Desktop, Documents, Projects, Developer, code, or similar folders. Choose a folder, or paste its path below.")));
+      "in Desktop, Documents, Projects, Developer, code, or similar folders (only git repos are looked for). Any folder works: choose one, or paste its path below.")));
     return;
   }
   if (!repos.length) { put(box, h("div", { class: "panel empty" }, `No repos match “${state.addFilter}”.`)); return; }

@@ -30,8 +30,11 @@ import hashlib
 import json
 import os
 import re
+import contextvars
 import subprocess
 import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -231,11 +234,176 @@ def _write(mem: Memory) -> None:
 
 # ---------- staleness ----------
 
-def fingerprint(path: Path) -> str:
+def fingerprint(path: Path, stop=None) -> str:
     """A short hash of a file's contents. Windows line endings are read as plain ones first, so the same commit
-    gives every teammate the same fingerprint whatever their git line-ending setting."""
-    data = path.read_bytes().replace(b"\r\n", b"\n")
-    return hashlib.sha1(data).hexdigest()[:12]
+    gives every teammate the same fingerprint whatever their git line-ending setting. Read in chunks; `stop`, if
+    given, is asked between chunks and raises server.OutOfTime when it says so (see server.blob_hash)."""
+    return server.stat_cached("fingerprint", path, lambda: _fingerprint_now(path, stop))
+
+
+def _fingerprint_now(path: Path, stop=None) -> str:
+    """fingerprint without the cache: sha1 of the bytes with every CRLF read as LF, the same as
+    sha1(read_bytes().replace(b"\r\n", b"\n")), with a CR at the end of one chunk held back for the next."""
+    h = hashlib.sha1()
+    held = b""
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(server.HASH_CHUNK)
+            if not chunk:
+                break
+            chunk = held + chunk
+            held = b"\r" if chunk.endswith(b"\r") else b""
+            h.update((chunk[:-1] if held else chunk).replace(b"\r\n", b"\n"))
+            if stop is not None and stop():
+                raise server.OutOfTime()
+    h.update(held)
+    return h.hexdigest()[:12]
+
+
+# Files that aren't text: documents, pictures, archives. Linked as whole files only, and searched for (when moved)
+# even when they're big. Anything else with a NUL byte in its first 8 KB counts too.
+BINARY_SUFFIXES = {
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".pages",
+    ".numbers", ".epub", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic",
+    ".ico", ".psd", ".ai", ".sketch", ".fig", ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".mp4", ".mov", ".avi",
+    ".mkv", ".webm", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".tar", ".jar", ".war", ".whl", ".dmg",
+    ".iso", ".exe", ".dll", ".so", ".dylib", ".bin", ".class", ".pyc", ".o", ".a", ".wasm", ".sqlite", ".db",
+    ".parquet", ".ttf", ".otf", ".woff", ".woff2"}
+BINARY_SNIFF = 8192
+
+
+def is_binary(path: Path) -> bool:
+    """Whether a file isn't text: a known document/binary suffix, or a NUL byte in its first 8 KB."""
+    if path.suffix.lower() in BINARY_SUFFIXES:
+        return True
+    try:
+        with open(path, "rb") as f:
+            return b"\0" in f.read(BINARY_SNIFF)
+    except OSError:
+        return False
+
+
+# Listing a project's files. In a git repo that's what git tracks or would track (`git ls-files -co
+# --exclude-standard`), so build output and ignored files don't count. In a plain folder (no git repo, or no git)
+# it's a walk that skips hidden entries and the usual junk folders, never follows symlinks, junctions or other
+# mount points, and stops at a file count and a time budget, so a huge folder (someone's home folder) can't make a
+# search hang.
+SEARCH_SECONDS = 2.0  # the most a plain-folder walk may take and, counted from when the file list is in hand, the
+# most one staleness check may spend comparing contents (see SearchBudget); git's listing isn't counted
+_clock = time.monotonic  # what the time budgets are measured with (tests replace it)
+GIT_FAILED = "git failed"  # _git_list's answer when git is there but its listing failed or was too slow
+
+
+def _git_list(root: Path, under: str = ""):
+    """`git ls-files -co --exclude-standard [-- under]` as a list; None when this isn't a git repo or there's no
+    git; GIT_FAILED when it is a repo but git failed or was too slow."""
+    try:
+        out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", *(["--", under] if under else [])],
+                             cwd=root, capture_output=True, text=True, timeout=10)
+        if out.returncode == 0:
+            return [f for f in out.stdout.splitlines() if f]
+        if server.git_top_of(root) is not None:
+            return GIT_FAILED
+    except subprocess.SubprocessError:
+        return GIT_FAILED
+    except OSError:
+        pass  # no git
+    return None
+
+
+def _listing(root: Path, under: str = "", limit: int = 0,
+             deadline: Optional[float] = None) -> Tuple[List[str], bool, bool]:
+    """(files, walked, complete): the repo-relative files under `under` (all of them if ""), whether they came
+    from walking a plain folder, and whether the list is whole (git's list always is). A git list isn't capped
+    or filtered here; a walk stops at `limit` files (0: no cap) or at the deadline. When git fails or is too slow
+    in a git repo, the answer is ([], False, False): no files, as moved_to always had."""
+    listed = _git_list(root, under)
+    if listed == GIT_FAILED:
+        return [], False, False
+    if listed is not None:
+        return listed, False, True
+    return _walk(root, under, limit, _clock() + SEARCH_SECONDS if deadline is None else deadline)
+
+
+def _not_a_real_folder(entry: os.DirEntry, device: Optional[int]) -> bool:
+    """Whether the walk must not go into this entry: a symlink, a Windows junction or other reparse point, or a
+    folder on another device (a mount point)."""
+    if entry.is_symlink():
+        return True
+    junction = getattr(entry, "is_junction", None)  # Python 3.12+
+    if junction is not None and junction():
+        return True
+    try:
+        st = entry.stat(follow_symlinks=False)
+    except OSError:
+        return True
+    if os.name == "nt":
+        return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    return device is not None and entry.is_dir(follow_symlinks=False) and st.st_dev != device
+
+
+WALK_CHECK_EVERY = 256  # entries read between two looks at the clock, inside one folder
+
+
+def _walk(root: Path, under: str, limit: int, deadline: float) -> Tuple[List[str], bool, bool]:
+    from .repos import SKIP  # repos imports server, which imports this module lazily
+    found: List[str] = []
+    start = root / under if under else root
+    try:
+        device = None if os.name == "nt" else os.stat(start).st_dev
+    except OSError:
+        device = None
+    stack = [start]
+    while stack:
+        folder = stack.pop()
+        entries, stopped = [], False
+        try:
+            # read the entries with the deadline and the file limit checked as they come, so one huge folder
+            # can't hold up the walk; what was read is then sorted, the same order as before for a folder read whole
+            with os.scandir(folder) as reading:
+                files_here = 0
+                for e in reading:
+                    entries.append(e)
+                    if len(entries) % WALK_CHECK_EVERY == 0 and _clock() > deadline:
+                        stopped = True
+                        break
+                    if limit and not e.name.startswith("."):
+                        try:
+                            files_here += e.is_file(follow_symlinks=False)
+                        except OSError:
+                            pass
+                        if len(found) + files_here >= limit:
+                            stopped = True
+                            break
+        except OSError:
+            continue  # unreadable (permissions): skipped quietly, as a whole, as before
+        entries.sort(key=lambda e: e.name)
+        subfolders = []
+        for n, e in enumerate(entries, 1):
+            if n % WALK_CHECK_EVERY == 0 and _clock() > deadline:
+                return found, True, False
+            if e.name.startswith(".") or _not_a_real_folder(e, device):
+                continue
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if e.name not in SKIP:
+                        subfolders.append(Path(e.path))
+                elif e.is_file(follow_symlinks=False):
+                    found.append(Path(e.path).relative_to(root).as_posix())
+                    if limit and len(found) >= limit:
+                        return found, True, False
+            except OSError:
+                continue
+        if stopped or _clock() > deadline:
+            return found, True, False
+        stack.extend(reversed(subfolders))  # depth first, in name order
+    return found, True, True
+
+
+def files_in(root: Path, under: str = "", limit: int = 0) -> List[str]:
+    """A project's files, repo-relative: in a git repo exactly `git ls-files -co --exclude-standard` (limited to
+    the folder `under` if given); in a plain folder a walk (see _listing), at most `limit` files if given."""
+    return _listing(root, under, limit)[0]
 
 
 MAX_FOLDER_FILES = 500  # a linked folder is fingerprinted file by file on every recall, so it has to stay small
@@ -243,18 +411,15 @@ MAX_FOLDER_FILES = 500  # a linked folder is fingerprinted file by file on every
 
 def _folder_files(root: Path, path: str) -> Optional[List[str]]:
     """The files in a linked folder, as repo-relative paths: what git tracks or would track, so build output and
-    ignored files don't count. None if there are too many to fingerprint on every recall."""
-    try:
-        out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "--", path], cwd=root,
-                             capture_output=True, text=True, timeout=10)
-        names = sorted(n for n in out.stdout.splitlines() if n) if out.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        names = None
-    if names is None:  # not a git repo, or no git: every file that isn't hidden
+    ignored files don't count. None if there are too many to fingerprint on every recall. Unchanged from before
+    folder mode: without a usable git listing (a plain folder, no git, or git failing) it's every file that isn't
+    hidden, not the bounded walk, so a folder's fingerprint never changes with the upgrade."""
+    names = _git_list(root, path)
+    if names is None or names == GIT_FAILED:
         base = root / path
-        names = sorted(p.relative_to(root).as_posix() for p in base.rglob("*")
-                       if p.is_file() and not any(part.startswith(".") for part in p.relative_to(base).parts))
-    names = [n for n in names if not n.startswith(FOLDER + "/") and (root / n).is_file()]
+        names = [p.relative_to(root).as_posix() for p in base.rglob("*")
+                 if p.is_file() and not any(part.startswith(".") for part in p.relative_to(base).parts)]
+    names = [n for n in sorted(names) if not n.startswith(FOLDER + "/") and (root / n).is_file()]
     return names if len(names) <= MAX_FOLDER_FILES else None
 
 
@@ -378,6 +543,86 @@ def _candidates_seen(root: Path, files: List[str], pool: List[str]) -> str:
     return h.hexdigest()
 
 
+MAX_MOVE_HASH = 200_000_000  # bytes of documents over MAX_MOVE_SIZE one staleness check may read
+
+
+class SearchBudget:
+    """What one staleness check (a check_staleness, a confirm, a pass of team.changed) may spend looking for moved
+    files, however many are missing: SEARCH_SECONDS in all for comparing contents, and MAX_MOVE_HASH bytes of big
+    documents. The file list is made once per folder and shared.
+    The SEARCH_SECONDS clock starts once, when the first file list is in hand (or at the first out_of_time check, if
+    that comes first), and is never restarted within the check. Not counted against it: git's listing (its own
+    10 s timeout) and, in a git repo, checking that each listed file still exists before the first MAX_MOVE_SEARCH
+    are kept. A plain-folder walk made before the clock starts has its own SEARCH_SECONDS; one made after it shares
+    the clock's deadline."""
+
+    def __init__(self):
+        self.deadline: Optional[float] = None  # set once, by _start
+        self.big_bytes = MAX_MOVE_HASH
+        self.lists: Dict[str, List[str]] = {}
+
+    def _start(self) -> None:
+        if self.deadline is None:  # a second listing in the same check never restarts the clock
+            self.deadline = _clock() + SEARCH_SECONDS
+
+    def out_of_time(self) -> bool:
+        self._start()
+        return _clock() > self.deadline
+
+    def files(self, root: Path) -> List[str]:
+        key = str(root)
+        if key not in self.lists:
+            walk_deadline = self.deadline if self.deadline is not None else _clock() + SEARCH_SECONDS
+            files = _listing(root, limit=MAX_MOVE_SEARCH, deadline=walk_deadline)[0]
+            self.lists[key] = [f for f in files if (root / f).is_file()
+                               and not f.startswith(FOLDER + "/")][:MAX_MOVE_SEARCH]
+        self._start()  # the search's clock starts with the list in hand
+        return self.lists[key]
+
+
+_SEARCH = contextvars.ContextVar("mnemolith_search", default=None)
+
+
+@contextmanager
+def search_pass():
+    """Makes every moved-file search inside it share one SearchBudget (an outer pass's, if there is one)."""
+    if _SEARCH.get() is not None:
+        yield _SEARCH.get()
+        return
+    previous = _SEARCH.set(SearchBudget())
+    try:
+        yield _SEARCH.get()
+    finally:
+        _SEARCH.reset(previous)
+
+
+def _budget() -> SearchBudget:
+    return _SEARCH.get() or SearchBudget()
+
+
+def same_contents(root: Path, pool: List[str], saved: str, same, budget: SearchBudget) -> Optional[str]:
+    """The first file in `pool` whose hash (`same`) is `saved`, until the budget's deadline (checked before each
+    file and between chunks of a file). Files over MAX_MOVE_SIZE are read only if they aren't text (is_binary)
+    and fit in what's left of the budget's bytes, so a moved PDF is found without reading a folder of videos."""
+    for f in pool:
+        if budget.out_of_time():
+            break
+        target = root / f
+        try:
+            size = target.stat().st_size
+            if size > MAX_MOVE_SIZE:
+                if size > budget.big_bytes or not is_binary(target):
+                    continue
+                budget.big_bytes -= size
+            if same(target, stop=budget.out_of_time) == saved:
+                return f
+        except server.OutOfTime:
+            break
+        except OSError:
+            continue
+    return None
+
+
 def _keep_part_move(key: tuple, value: tuple) -> None:
     with _PART_MOVES_LOCK:
         _PART_MOVES.pop(key, None)
@@ -392,7 +637,8 @@ def moved_to(root: Path, link: str, saved: str = "", same=None) -> Optional[str]
     the only file with the same name is taken to be it.
     `same` hashes a file the way `saved` was made: the team fingerprint, or server.blob_hash for a personal link.
     A part search is cached per (root, link, saved): a hit is reused while that file still has the part, a miss
-    while the candidate files are unchanged (names, sizes and mtimes; nothing is read)."""
+    while the candidate files are unchanged (names, sizes and mtimes; nothing is read).
+    Searches inside one search_pass share its SearchBudget; a search on its own gets a fresh one."""
     path, name = split_link(root, link)
     if (root / path).exists():
         return None
@@ -402,30 +648,27 @@ def moved_to(root: Path, link: str, saved: str = "", same=None) -> Optional[str]
         cached = _PART_MOVES.get(key) if part_search else None
     if cached and cached[0] == "hit" and _has_part(root, cached[1], name, saved):
         return f"{cached[1]}#{name}"
-    try:
-        out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=root, capture_output=True,
-                             text=True, timeout=10)
-        files = [f for f in out.stdout.splitlines() if f] if out.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError):
-        files = []
-    files = [f for f in files if (root / f).is_file() and not f.startswith(FOLDER + "/")][:MAX_MOVE_SEARCH]
+    budget = _budget()
+    files = budget.files(root)
     base = Path(path).name
     same_name = [f for f in files if Path(f).name == base]
     found = None
     pool = same_name + [f for f in files if Path(f).suffix == Path(path).suffix and f not in same_name]
     if saved and not name:
-        for f in pool:
-            try:
-                if (root / f).stat().st_size <= MAX_MOVE_SIZE and (same or fingerprint)(root / f) == saved:
-                    found = f
-                    break
-            except OSError:
-                continue
+        found = same_contents(root, pool, saved, same or fingerprint, budget)
     elif part_search:
         seen = _candidates_seen(root, files, pool)
         if not (cached and cached == ("miss", seen)):
-            found = next((f for f in pool if _has_part(root, f, name, saved)), None)
-            _keep_part_move(key, ("hit", found) if found else ("miss", seen))
+            looked_at_all = True
+            for f in pool:
+                if budget.out_of_time():
+                    looked_at_all = False
+                    break
+                if _has_part(root, f, name, saved):
+                    found = f
+                    break
+            if found or looked_at_all:  # a search cut short by the deadline isn't remembered as a miss
+                _keep_part_move(key, ("hit", found) if found else ("miss", seen))
     if found is None and len(same_name) == 1:
         found = same_name[0]
     if found is None:
@@ -441,6 +684,11 @@ def describe(link: str, root: Path) -> str:
 def changed(mem: Memory, root: Path) -> List[str]:
     """What happened to the files this memory depends on since it was last confirmed: ["a.py changed", ...].
     Files listed without a fingerprint (typed by hand) aren't tracked until the memory is confirmed."""
+    with search_pass():
+        return _changed(mem, root)
+
+
+def _changed(mem: Memory, root: Path) -> List[str]:
     out = []
     for link, saved in mem.files:
         if not saved:
@@ -496,12 +744,13 @@ def _stamp(root: Path, by: str = "") -> str:
 def _relink(root: Path, mem: Memory) -> None:
     """Records each linked file as it is now, following files that moved. Raises if one is simply gone."""
     links = []
-    for link, _saved in mem.files:
-        if not linkable(link):
-            continue
-        if _now(root, link) == "missing":
-            link = moved_to(root, link, _saved) or link
-        links.append(link)
+    with search_pass():
+        for link, _saved in mem.files:
+            if not linkable(link):
+                continue
+            if _now(root, link) == "missing":
+                link = moved_to(root, link, _saved) or link
+            links.append(link)
     gone = [describe(link, root) for link in links if _now(root, link) == "missing"]
     if gone:
         raise TeamError(f"{mem.name} depends on {', '.join(gone)}, which no longer exists. Take that line out of "
@@ -906,6 +1155,10 @@ def add(root: Path, text: str, files: Optional[List[str]] = None, allow_soft: bo
         raise TeamError("Not shared. " + _too_long(text))
     if not exists(root):
         raise TeamError(f"This repo has no team memory yet. Start one with `mnemolith team init`.")
+    for p in files or []:
+        problem = server.part_of_document(p, root)
+        if problem:
+            raise TeamError(f"Not shared: {problem}")
     from . import portability
     named, _missing = portability.mentioned_paths(text, root)  # "v1 (shop/api/v1.py) is frozen" depends on that file
     linked = []

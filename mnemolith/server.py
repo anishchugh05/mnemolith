@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -220,9 +221,10 @@ def workdir() -> Path:
     return Path.cwd()
 
 
-def git_toplevel() -> Optional[Path]:
+def git_top_of(folder: Path) -> Optional[Path]:
+    """The top folder of the git repo `folder` is in, or None (not in a repo, or no git)."""
     try:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=workdir(),
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=folder,
                              capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None  # git not installed, or too slow
@@ -231,21 +233,28 @@ def git_toplevel() -> Optional[Path]:
     return None
 
 
+def git_toplevel() -> Optional[Path]:
+    return git_top_of(workdir())
+
+
 REPO_KEY = "mnemolith:repo:"  # mnemolith:repo:<project> -> the repo's folder, so the dashboard can check its files
 _registered = set()
 
 
 def project_name() -> str:
-    """The project memories belong to: MNEMOLITH_PROJECT, else the git repo's folder name, else this folder's."""
-    name = config.project_override() or (git_toplevel() or workdir()).name
+    """The project memories belong to: MNEMOLITH_PROJECT, else the git repo's folder name, else the project
+    folder's (see repo_root)."""
+    name = config.project_override() or repo_root().name
     _remember_repo_location(name)
     return name
 
 
-def _remember_repo_location(project: str) -> None:
+def _remember_repo_location(project: str, folder: Optional[Path] = None) -> None:
     """Records where this project's repo lives (once per session), so `mnemolith ui`, which runs
-    from anywhere, can still check its memories' files. Best effort: never gets in the AI's way."""
-    top = git_toplevel()
+    from anywhere, can still check its memories' files. Best effort: never gets in the AI's way.
+    A git repo is recorded whenever it's used; a plain folder only when given (remember does, when a memory
+    with linked files is saved there), so opening an AI tool in your home folder doesn't add it."""
+    top = folder or git_toplevel()
     if top is None or (project, str(top)) in _registered:
         return
     _registered.add((project, str(top)))
@@ -255,9 +264,108 @@ def _remember_repo_location(project: str) -> None:
         _registered.discard((project, str(top)))
 
 
+AUTO_KEY = "mnemolith:auto:"  # mnemolith:auto:<project> -> "1" while its location was only recorded on a save
+
+
+def _remember_folder_location(project: str, folder: Path) -> None:
+    """Records a plain folder's location for the dashboard, marked as recorded automatically (AUTO_KEY), so it
+    never becomes the project of the folders below it (see _added_folder). Nothing is written if the name already
+    holds this folder (added on purpose, or recorded before), or another folder that still exists (as repos.add
+    refuses a name clash). Best effort."""
+    if (project, str(folder)) in _registered:
+        return
+    try:
+        existing = db().get(REPO_KEY + project)
+        if existing and (Path(existing).resolve() == folder.resolve() or Path(existing).is_dir()):
+            _registered.add((project, str(folder)))
+            return
+        db().set(AUTO_KEY + project, "1")  # the marker first: if the next write fails, the folder can't look added
+        db().set(REPO_KEY + project, str(folder))
+        _registered.add((project, str(folder)))
+    except Exception:
+        pass
+
+
+_added_folders = {}  # this session's answers: working folder -> the added folder it's in, or None
+LOOKUP_RETRY_SECONDS = 5.0  # after the engine couldn't be asked, how long to wait before asking again
+_lookup_failed_at = None  # when it last couldn't be asked (time.monotonic), or None
+_clock = time.monotonic  # what LOOKUP_RETRY_SECONDS is measured with (tests replace it)
+
+
+def _added_folder(start: Path, must_answer: bool = False) -> Optional[Path]:
+    """The nearest folder at or above `start` that was added to Mnemolith on purpose (`mnemolith add`, the
+    dashboard, or Claude Desktop's --folder): its mnemolith:repo:<name> is that folder and it isn't marked as
+    recorded automatically (AUTO_KEY). Else None. One engine lookup per parent folder, once per session. If the
+    engine can't be asked, None, nothing is kept, and it isn't asked again for LOOKUP_RETRY_SECONDS, so a hung
+    engine costs at most one 0.5 s timeout every 5 s.
+    must_answer (before a save, see root_for_save): ask now whatever the retry wait, through the engine
+    connection saves use (which starts the engine if needed), and raise EngineDown if it still can't be asked."""
+    global _lookup_failed_at
+    if start in _added_folders:
+        return _added_folders[start]
+    if not must_answer and _lookup_failed_at is not None and _clock() - _lookup_failed_at < LOOKUP_RETRY_SECONDS:
+        return None
+    found = None
+    try:
+        if must_answer:
+            def get(key):  # as run() does: the save's connection, starting the engine once if it isn't running
+                try:
+                    return db().get(key)
+                except (redis.ConnectionError, redis.TimeoutError):
+                    try:
+                        engine.ensure_running()
+                    except engine.EngineError as e:
+                        raise EngineDown(f"its engine isn't running and couldn't be started. {e}")
+                    return db().get(key)
+        else:
+            get = engine.client(timeout=0.5, retries=0).get  # a slow or stopped engine must not slow down the AI
+        for folder in (start, *start.parents):
+            if not folder.name:
+                break  # the filesystem root has no name to look up
+            value = get(REPO_KEY + folder.name)
+            if value and Path(value).resolve() == folder.resolve() and not get(AUTO_KEY + folder.name):
+                found = folder
+                break
+    except Exception as e:
+        _lookup_failed_at = _clock()
+        if must_answer:
+            raise e if isinstance(e, EngineDown) else EngineDown(
+                f"its engine couldn't be asked which project this folder belongs to ({e}).")
+        return None
+    _lookup_failed_at = None
+    _added_folders[start] = found
+    return found
+
+
 def repo_root() -> Path:
-    """File paths in memories are relative to this: the git repo's top folder, else the current folder."""
-    return git_toplevel() or workdir()
+    """File paths in memories are relative to this: the git repo's top folder; else the folder MNEMOLITH_REPO
+    names; else the nearest folder at or above the current one that was added to Mnemolith (so a project opened
+    in a subfolder is the same project, with the same links); else the current folder."""
+    top = git_toplevel()
+    if top is not None:
+        return top
+    override = config.repo_override()
+    if override and Path(override).expanduser().is_dir():
+        return workdir()
+    here = Path.cwd()
+    return _added_folder(here) or here
+
+
+def root_for_save() -> Optional[str]:
+    """Call before anything that saves a memory's project or links. In a plain folder, makes sure the added-folder
+    lookup has really been answered (asking again now even if it failed moments ago), so a save never lands in
+    the current folder's project just because the engine couldn't be asked earlier. Returns None when the save
+    can go ahead (repo_root and project_name then use the answer), else the usual "engine down" message."""
+    if git_toplevel() is not None:
+        return None
+    override = config.repo_override()
+    if override and Path(override).expanduser().is_dir():
+        return None
+    try:
+        _added_folder(Path.cwd(), must_answer=True)
+    except EngineDown as e:
+        return store_down(e)
+    return None
 
 
 def relative(path: str, root: Optional[Path] = None) -> str:
@@ -271,10 +379,76 @@ def relative(path: str, root: Optional[Path] = None) -> str:
     return p.as_posix()
 
 
-def blob_hash(path: Path) -> str:
-    """The same hash `git hash-object` gives for a file's contents, computed directly, so it works without git."""
-    data = path.read_bytes()
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+class OutOfTime(Exception):
+    """Raised by blob_hash or team.fingerprint when their `stop` says a search's time is up."""
+
+
+HASH_CHUNK = 1 << 20  # files are hashed 1 MB at a time, so a big document never sits in memory whole
+
+
+def blob_hash(path: Path, stop=None) -> str:
+    """The same hash `git hash-object` gives for a file's contents, computed directly, so it works without git.
+    `stop`, if given, is asked between chunks; when it says so, OutOfTime is raised (a moved-file search's
+    deadline)."""
+    return stat_cached("blob", path, lambda: _blob_hash_now(path, stop))
+
+
+def _blob_hash_now(path: Path, stop=None) -> str:
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        h = hashlib.sha1(b"blob %d\0" % size)
+        read = 0
+        while True:
+            chunk = f.read(HASH_CHUNK)
+            if not chunk:
+                break
+            read += len(chunk)
+            h.update(chunk)
+            if stop is not None and stop():
+                raise OutOfTime()
+    if read != size:  # it changed while being read: hash it the simple way
+        data = path.read_bytes()
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    return h.hexdigest()
+
+
+# Big files (documents) are hashed on every recall, which adds up (a 50 MB file takes ~20 ms as a blob hash and
+# ~100 ms as a team fingerprint), so their hashes are kept for the session, keyed on what stat says about them.
+# Like git's index, a file changed in the last few seconds isn't trusted to stat alone: it's hashed again.
+# Only on Linux and macOS, where ctime changes with every write. On Windows st_ctime is the creation time, so an
+# edit that kept the size and the mtime would go unseen; there nothing is cached and every hash is fresh.
+CACHE_MIN_SIZE = 1_000_000
+CACHE_SETTLE_SECONDS = 3.0
+MAX_HASHES_CACHED = 1024
+_hashes = {}
+_hashes_lock = threading.Lock()
+
+
+def stat_cached(kind: str, path: Path, compute) -> str:
+    """compute(), reused while the file's (size, mtime, ctime, inode) stay the same. Small or just-changed files
+    are always hashed afresh. On Linux and macOS any write changes ctime, so a result never differs from
+    compute()'s; on Windows nothing is cached (see above)."""
+    if os.name == "nt":
+        return compute()
+    try:
+        st = path.stat()
+    except OSError:
+        return compute()  # raises the same error compute would
+    if st.st_size < CACHE_MIN_SIZE or time.time() - max(st.st_mtime, st.st_ctime) < CACHE_SETTLE_SECONDS:
+        return compute()
+    key = (kind, str(path.resolve()))
+    stamp = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    with _hashes_lock:
+        hit = _hashes.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    value = compute()
+    with _hashes_lock:
+        _hashes.pop(key, None)
+        while len(_hashes) >= MAX_HASHES_CACHED:
+            _hashes.pop(next(iter(_hashes)))  # the oldest
+        _hashes[key] = (stamp, value)
+    return value
 
 
 def content_hashes(paths: List[str], root: Optional[Path] = None) -> dict:
@@ -297,7 +471,7 @@ def content_hashes(paths: List[str], root: Optional[Path] = None) -> dict:
 
 def link_problem(paths: List[str], root: Optional[Path] = None) -> str:
     """Why these links can't be saved, or "" if they can. A part's name can't hold "," or "@": the list of
-    links is split on them."""
+    links is split on them. Only a text file can be linked by part (see part_of_document)."""
     from . import team
     root = root or repo_root()
     for p in paths:
@@ -305,7 +479,24 @@ def link_problem(paths: List[str], root: Optional[Path] = None) -> str:
         if name and ("," in name or "@" in name):
             return (f"\"{p.strip()}\" names a part of {path} with a \",\" or \"@\" in it, which a link can't hold. "
                     f"Link the whole file ({path}) or a part whose name has neither.")
+        problem = part_of_document(p, root)
+        if problem:
+            return problem
     return ""
+
+
+def part_of_document(link: str, root: Path) -> str:
+    """Why `link` can't be saved if it names a part (path#symbol) of a file that isn't text (team.is_binary: a
+    document, picture or archive, or anything with a NUL byte), else "". Parts are found in text, so a part of a
+    PDF would be matched against its raw bytes. A real file whose name holds "#" is still linked whole."""
+    from . import team
+    if not link.strip():
+        return ""
+    path, name = team.split_link(root, relative(link, root))
+    if not name or not team.is_binary(root / path):
+        return ""
+    return (f"\"{link.strip()}\" names a part of {path}, which isn't a text file: link the whole file ({path}); "
+            f"parts of documents aren't supported yet.")
 
 
 def link_files(paths: List[str], root: Optional[Path] = None) -> str:
@@ -367,12 +558,14 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
     if not linked:
         return newly_stale
     current = content_hashes(sorted({link for _, _, entries in linked for link, _ in entries}), root)
-    for mid, text, entries in linked:
-        changed = [(link, saved) for link, saved in entries if current.get(link) != saved]
-        if changed:
-            what = ", ".join(what_happened(link, saved, current.get(link), root) for link, saved in changed)
-            run("MEM.STATUS", mid, "stale", "REASON", f"{what} {FILE_CHANGE}")
-            newly_stale.append(f"[{mid}] \"{_shown(text)}\" is now marked outdated: {what}.")
+    from . import team
+    with team.search_pass():  # one time and size budget for every moved file this check looks for
+        for mid, text, entries in linked:
+            changed = [(link, saved) for link, saved in entries if current.get(link) != saved]
+            if changed:
+                what = ", ".join(what_happened(link, saved, current.get(link), root) for link, saved in changed)
+                run("MEM.STATUS", mid, "stale", "REASON", f"{what} {FILE_CHANGE}")
+                newly_stale.append(f"[{mid}] \"{_shown(text)}\" is now marked outdated: {what}.")
     return newly_stale
 
 
@@ -390,10 +583,12 @@ def confirm(memory_id: str, root: Optional[Path] = None) -> Optional[bool]:
     root = root or repo_root()
     entries = [_split(f) for f in dict(zip(r[0::2], r[1::2]))["files"].split(",") if f]
     files = []
-    for link, saved in entries:
-        if content_hashes([link], root)[link] == "missing":
-            link = moved_to(link, saved, root) or link
-        files.append(link)
+    from . import team
+    with team.search_pass():
+        for link, saved in entries:
+            if content_hashes([link], root)[link] == "missing":
+                link = moved_to(link, saved, root) or link
+            files.append(link)
     files = list(dict.fromkeys(files))
     now = content_hashes(files, root)
     gone = [shown_link(link, root) for link in files if now[link] == "missing"]
@@ -496,8 +691,9 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
     decisions and their reasons. Not: temporary task details or anything in the code already.
     One fact per call, a sentence or two (at most 2,000 characters).
     files: repo-relative paths this fact depends on (e.g. ["docker-compose.yml"]), so the memory
-    can be flagged when those files change. For one part of a big file, use path#symbol (a function,
-    class, setting or Markdown section, e.g. "api/v1.py#product"): then only a change to that part flags it.
+    can be flagged when those files change. Any file type works as a whole file (PDF, docx, xlsx, ...). For one
+    part of a big text file, use path#symbol (a function, class, setting or Markdown section, e.g.
+    "api/v1.py#product"): then only a change to that part flags it. Parts of documents aren't supported.
     replaces: the id of a memory this fact makes untrue (e.g. "m42"), to save and retire it in one call.
     new: ignored; kept only for backward compatibility. Don't pass it: a fact is never refused for being similar
     to another.
@@ -507,12 +703,18 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
         return (f"Not saved: that's {size:,} characters, too long for one memory (the limit is {MAX_FACT:,}). "
                 f"Save the key facts separately, one remember call each, or save a short fact and pass files= with "
                 f"the file that holds the details.")
+    down = root_for_save()  # never save into the wrong project because an earlier lookup failed
+    if down:
+        return down
     problem = link_problem(files or [])
     if problem:
         return f"Not saved: {problem}"
     try:
         vector = embed(fact)
-        mem_id, outcome, related = add_memory(project_name(), fact, link_files(files) if files else "", vector=vector)
+        linked = link_files(files) if files else ""
+        mem_id, outcome, related = add_memory(project_name(), fact, linked, vector=vector)
+        if linked and git_toplevel() is None:  # a plain folder is recorded once it has a memory with linked files
+            _remember_folder_location(project_name(), repo_root())
         if outcome == "duplicate":
             return f"Already known as {mem_id}; noted that it came up again. Nothing new was stored."
         reply = f"Saved as {mem_id}."
@@ -767,6 +969,9 @@ def mark_outdated(memory_id: str, reason: str) -> str:
         return (f"{memory_id} is a team memory, shared with everyone on this repo, so it isn't retired from here. "
                 f"Tell the user what looks wrong. They can reword it with `mnemolith team edit {name} \"...\"` or "
                 f"retire it with `mnemolith team retire {name}`, then review and commit the change.")
+    down = root_for_save()  # never save into the wrong project because an earlier lookup failed
+    if down:
+        return down
     try:
         if not _in_project(memory_id):
             return _not_here(memory_id)
@@ -782,6 +987,9 @@ def mark_outdated(memory_id: str, reason: str) -> str:
 def replace_memory(old_id: str, new_id: str) -> str:
     """Retire an older memory because a newer one replaces it (e.g. "we use Postgres" replaced by
     "we migrated to MySQL"). The old memory stops showing up in recall but keeps its history."""
+    down = root_for_save()  # never save into the wrong project because an earlier lookup failed
+    if down:
+        return down
     try:
         for memory_id in (old_id, new_id):
             if not _in_project(memory_id):
@@ -818,6 +1026,9 @@ def check_stale() -> str:
 def confirm_memory(memory_id: str) -> str:
     """Mark a memory as still true (e.g. after it was retired because a linked file changed, but the
     fact itself didn't). Re-links it to the current version of its files."""
+    down = root_for_save()  # never save into the wrong project because an earlier lookup failed
+    if down:
+        return down
     if _team_id(memory_id):
         from . import team
         try:
@@ -901,6 +1112,9 @@ def sync_to_files() -> str:
     """Write this project's current memories into the managed section of AGENTS.md / CLAUDE.md, so they're
     committed with the code: teammates and tools without Mnemolith see them, and changes show up in reviews.
     Call it when the user asks, or after a batch of new memories."""
+    down = root_for_save()  # never save into the wrong project because an earlier lookup failed
+    if down:
+        return down
     try:
         check_staleness()  # never write out a memory whose files have changed
         return sync_files()
@@ -931,6 +1145,9 @@ def resolve_conflict(new_id: str, old_id: str, replaces_old: bool) -> str:
     """Settle a possible duplicate or contradiction. replaces_old=True: the new memory replaces the old one (the
     old one is retired), for a duplicate or an outdated fact. replaces_old=False: both are true, keep both. Ask the
     user if you're not sure."""
+    down = root_for_save()  # never save into the wrong project because an earlier lookup failed
+    if down:
+        return down
     try:
         for memory_id in (new_id, old_id):
             if not _in_project(memory_id):
@@ -948,7 +1165,7 @@ def resolve_conflict(new_id: str, old_id: str, replaces_old: bool) -> str:
 def _refresh_drafts() -> None:
     try:
         from . import mender
-        mender.refresh(project_name(), git_toplevel())
+        mender.refresh(project_name(), repo_root())
     except Exception:
         pass  # drafting is a convenience; it never gets in the way of recall
 
@@ -968,7 +1185,7 @@ def list_stale() -> str:
     try:
         from . import mender
         check_staleness()
-        return mender.describe_stale(project_name(), git_toplevel())
+        return mender.describe_stale(project_name(), repo_root())
     except EngineDown as e:
         return store_down(e)
 
@@ -980,12 +1197,15 @@ def propose_fix(memory_id: str, new_text: str = "", reason: str = "", still_true
     reason: what changed and what you checked in the repo; quote only text that's really in the files.
     still_true: True if the change doesn't affect the memory (then leave new_text empty).
     files: repo-relative files the new fact depends on, if different from the old memory's (e.g. after a move)."""
+    down = root_for_save()  # never save into the wrong project because an earlier lookup failed
+    if down:
+        return down
     try:
         from . import mender
         if _team_id(memory_id):
             return mender.propose_team(project_name(), memory_id.strip(), new_text, reason, still_true, config.SOURCE,
                                        repo_root())
-        return mender.propose(memory_id, new_text, reason, still_true, config.SOURCE, files, git_toplevel())
+        return mender.propose(memory_id, new_text, reason, still_true, config.SOURCE, files, repo_root())
     except EngineDown as e:
         return store_down(e)
 
@@ -998,11 +1218,14 @@ def share_with_team(memory_id: str = "", fact: str = "", files: Optional[List[st
     memory_id: one of the user's own memories to share (e.g. "m42"); it moves to the team.
     fact: or a new fact to share directly, a sentence or two (at most 2,000 characters). Always pass files= with what it depends on: that's how everyone's AI
     tools learn when it may have gone out of date. Prefer one part of a file over the whole file when the fact
-    is about a function, class, setting or section: "shop/api/v1.py#product", "README.md#Releasing". A whole
-    file or a folder works too. For starter memories, read the repo and
+    is about a function, class, setting or section: "shop/api/v1.py#product", "README.md#Releasing" (text files
+    only). A whole file of any type (PDF, docx, ...) or a folder works too. For starter memories, read the repo and
     share at most 30 of the most useful facts, one call each.
     What belongs: decisions and their reasons, conventions, who owns what, setup gotchas, promises to partners.
     Not personal preferences, and never passwords, keys or tokens (those are refused)."""
+    down = root_for_save()  # never save into the wrong project because an earlier lookup failed
+    if down:
+        return down
     from . import team
     root = repo_root()
     if not team.joined(root):

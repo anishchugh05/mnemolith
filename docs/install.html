@@ -351,7 +351,7 @@
             <details class="faq-item">
               <summary>Which AI tools does it work with?</summary>
               <p>
-                <code>mnemolith setup</code> connects Claude Code, Claude Desktop, Cursor, and Codex automatically, for all your projects. Claude Desktop isn't opened in a project folder, so its memories share one project, <code>claude-desktop</code>. Any other tool that supports MCP works too: run <code>mnemolith connect --print</code> for the settings to paste into it.
+                <code>mnemolith setup</code> connects Claude Code, Claude Desktop, Cursor, and Codex automatically, for all your projects. Claude Desktop isn't opened in a project folder, so setup asks which folder its memories belong to (or <code>mnemolith connect claude-desktop --folder ~/notes</code>); press Enter and they share one project, <code>claude-desktop</code>. Any other tool that supports MCP works too: run <code>mnemolith connect --print</code> for the settings to paste into it.
               </p>
             </details>
             <details class="faq-item">
@@ -372,7 +372,7 @@
             <details class="faq-item">
               <summary>What does “stale” mean?</summary>
               <p>
-                When your AI saves a memory, it can link it to the files the fact depends on, like <code>docker-compose.yml</code>. It can also link one part of a file, like <code>shop/api.py#product</code>. If one of those files (or parts) changes, the memory is marked stale: your AI stops seeing it, and the dashboard (<code>mnemolith ui</code>) asks you to decide. Click <strong>Still true</strong> to keep it, or <strong>Retire</strong> if it’s wrong now.
+                When your AI saves a memory, it can link it to the files the fact depends on, like <code>docker-compose.yml</code>. It can also link one part of a file, like <code>shop/api.py#product</code>. Any file type can be linked as a whole file, PDFs and Office files included; parts only in text files. If one of those files (or parts) changes, the memory is marked stale: your AI stops seeing it, and the dashboard (<code>mnemolith ui</code>) asks you to decide. Click <strong>Still true</strong> to keep it, or <strong>Retire</strong> if it’s wrong now.
               </p>
             </details>
             <details class="faq-item">
@@ -393,7 +393,10 @@
             <details class="faq-item">
               <summary>Does it work in folders that aren’t git repos?</summary>
               <p>
-                Yes. Memories are kept per project, named after the project’s folder, and change detection uses file fingerprints, so git isn’t required.
+                Yes. Memories are kept per project, named after the project’s folder: the nearest folder you added to Mnemolith (<code>mnemolith add</code>, the dashboard, or Claude Desktop’s <code>--folder</code>), else the folder your AI tool opens in. Change detection uses file fingerprints, so git isn’t required, and a moved or renamed file is followed (by its contents, or by its name when no other file has it). Two things need git: Mender’s rule drafts (your AI tool still drafts fixes) and team memory.
+              </p>
+              <p>
+                A known limit: re-saving a .docx or .xlsx without changing anything can still change its bytes, and then the memories linked to it are flagged.
               </p>
             </details>
             <details class="faq-item">
