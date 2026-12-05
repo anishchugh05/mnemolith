@@ -1,7 +1,7 @@
 # CodeQL code scanning: reads the source for known security mistakes (untrusted input reaching a shell command or a
 # file path, unsafe HTML, weak crypto, ...). Findings show on the pull request and under Security > Code scanning;
-# they don't block a merge. Runs on pull requests, on pushes to main, and weekly, so newly added checks still run
-# when nothing changed. Default rules: high-confidence findings only.
+# they don't block a merge. Runs on pull requests, on pushes to main and dev/ branches, and weekly, so newly added
+# checks still run when nothing changed. Default rules: high-confidence findings only.
 #
 # Actions are pinned to exact commits (the tag is in the comment), so a moved tag can't change what runs.
 name: CodeQL
@@ -9,7 +9,7 @@ name: CodeQL
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "dev/**"]
   schedule:
     - cron: "17 5 * * 1" # Mondays, 05:17 UTC
 

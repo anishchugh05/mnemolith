@@ -1,5 +1,5 @@
-# Runs the tests on every pull request and on every push to main, so a change shows a pass or a fail before
-# it's merged. Read-only: it can't push, comment or publish anything.
+# Runs the tests on every pull request and on every push to main or a dev/ branch (dev/0.5, ...), so a change
+# shows a pass or a fail before it's merged. Read-only: it can't push, comment or publish anything.
 #
 # Actions are pinned to exact commits (the tag is in the comment), so a moved tag can't change what runs.
 name: Tests
@@ -7,7 +7,7 @@ name: Tests
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "dev/**"]
 
 permissions:
   contents: read
