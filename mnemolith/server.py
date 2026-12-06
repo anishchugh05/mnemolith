@@ -515,12 +515,17 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
     return result
 
 
-def link_problem(paths: List[str], root: Optional[Path] = None) -> str:
-    """Why these links can't be saved, or "" if they can. A part's name can't hold "," or "@": the list of
-    links is split on them. Only a text file can be linked by part (see part_of_document)."""
+def link_problem(paths: List[str], root: Optional[Path] = None, proven: bool = False) -> str:
+    """Why these links can't be saved, or "" if they can. A part's name can't hold "#" (a link is split at its
+    last "#", see hash_in_part), "," or "@" (the list of links is split on them). Only a text file can be linked
+    by part (see part_of_document). Personal links (remember, Mender) and team links (team.add) both check here.
+    `proven`: the links were saved before (team.promote), so a "#" counts only where a real file proves it."""
     from . import team
     root = root or repo_root()
     for p in paths:
+        problem = hash_in_part(p, root, proven)
+        if problem:
+            return problem
         path, name = team.split_link(root, relative(p, root)) if p.strip() else ("", "")
         if name and ("," in name or "@" in name):
             return (f"\"{p.strip()}\" names a part of {path} with a \",\" or \"@\" in it, which a link can't hold. "
@@ -529,6 +534,37 @@ def link_problem(paths: List[str], root: Optional[Path] = None) -> str:
         if problem:
             return problem
     return ""
+
+
+def hash_in_part(link: str, root: Path, proven: bool = False) -> str:
+    """Why `link` can't be saved if the name of the part it links to holds a "#", else "". team.split_link splits
+    at the last "#", so "README.md#Using C# today" would link part "today" of a file "README.md#Using C" that
+    doesn't exist. The file is the longest real file before a "#"; a real file whose name holds "#" (linked whole,
+    or by part as in "a#b.md#Intro") is fine. With no real file before any "#", a new link is refused when the
+    last part of its path holds two or more "#" ("nope.md#C#", "nope.md#C# x"); "d#x/gone.md#Intro" and "nope.md#"
+    are fine. `proven`, for links saved before (team.promote, the dashboard's retire): only a real file proves it,
+    so a stored link with nothing on disk ("a#b.md#Intro" after a#b.md was deleted) is kept, as before."""
+    shown, link = link.strip(), relative(link, root) if link.strip() else ""
+    if "#" not in link or (root / link).exists():
+        return ""
+    cuts = [i for i, c in enumerate(link) if c == "#"]
+    file = next((link[:i] for i in reversed(cuts) if (root / link[:i]).is_file()), "")
+    if file:
+        bad = "#" in link[len(file) + 1:]
+    else:  # a "#" with a "/" after it is in a folder's name, not the part's
+        bad = not proven and link.rsplit("/", 1)[-1].count("#") >= 2
+    if not bad:
+        return ""
+    whole = f"the whole file ({file})" if file else "the whole file"
+    return (f"\"{shown}\" names a part with a \"#\" in it, which a link can't hold. Link {whole} or a part whose "
+            f"name has no \"#\".")
+
+
+def left_out(links: List[str]) -> str:
+    """What to tell the user about stored links hash_in_part(proven=True) refuses, left out of a memory saved from
+    one saved before "#" was refused (team.promote, the dashboard's retire with a replacement)."""
+    return (f"Left out {' and '.join(f'the link {p}' for p in links)}: a part's name can't hold \"#\" (a link is "
+            f"split at its last \"#\"), so {'it' if len(links) == 1 else 'they'} never pointed at anything.")
 
 
 def part_of_document(link: str, root: Path) -> str:
@@ -1367,7 +1403,8 @@ def share_with_team(memory_id: str = "", fact: str = "", files: Optional[List[st
     except EngineDown as e:
         return store_down(e)
     return (f"Shared as {mem.id}: {mem.path.relative_to(root).as_posix()} (mnemolith.md was updated too). They're "
-            f"changes in the repo for the user to review and commit; don't commit them yourself.")
+            f"changes in the repo for the user to review and commit; don't commit them yourself."
+            + (f" {mem.note}" if mem.note else ""))
 
 
 if TEAM_ON:

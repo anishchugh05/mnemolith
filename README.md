@@ -329,10 +329,11 @@ start using it. The dashboard (`mnemolith ui`) has a Team memory section and a
   memory that says nearly the same as a team one is pointed out, so it can be retired or the disagreement raised.
 - **Flagged for everyone.** Each team memory stores fingerprints of what it depends on: a file, a folder (up to 500
   files), or one part of a file. `shop/api/v1.py#product` follows the function `product`, `README.md#Releasing` a
-  section, `config.yml#timeout` a setting, so the memory is flagged when that part changes and not on every edit to
-  a big file. Line endings don't matter, so Windows and Mac agree. A file that was renamed or moved is followed:
-  `confirm` relinks it. When one changes, every teammate's AI sees the memory as possibly outdated
-  until someone runs `mnemolith team confirm <name>` (still true) or `mnemolith team retire <name>`, and commits it.
+  section (in a Markdown file, a `#` line inside a fenced code block doesn't end it), `config.yml#timeout` a
+  setting, so the memory is flagged when that part changes and not on every edit to a big file. Line endings don't
+  matter, so Windows and Mac agree. A file that was renamed or moved is followed: `confirm` relinks it. When one
+  changes, every teammate's AI sees the memory as possibly outdated until someone runs `mnemolith team confirm
+  <name>` (still true) or `mnemolith team retire <name>`, and commits it.
   Undo the change exactly and the flag goes away on its own, since a team memory is checked against its fingerprints
   each time. Your own memories are different: once one is flagged, it stays flagged until you confirm it. They can
   link a part of a file too (`a.py#product`), and `confirm` follows a file that moved. A part link follows its file
@@ -433,8 +434,10 @@ re-hashes the handful of linked files before every search.
 
 That is for a whole file. Your AI can also link a part of one, as `path#symbol` (a function, say). It is stored as
 `path#symbol@<hash of the part>`, a 12-character hash of that part only, so an edit elsewhere in the file doesn't
-flag the memory, and one that removes the part says `` `symbol` is no longer in path``. A symbol that contains `,`
-or `@` is refused. Parts work only in text files: `report.pdf#Intro` is refused, with a note to link the whole file.
+flag the memory, and one that removes the part says `` `symbol` is no longer in path``. A symbol that contains `#`,
+`,` or `@` is refused, for team memories too (`README.md#Using C# today` would be read as part `today` of a file
+`README.md#Using C`). Parts work only in text files: `report.pdf#Intro` is refused, with a note to link the whole
+file.
 
 Any file type can be linked as a whole file (a PDF, a `.docx`, an `.xlsx`, an image), and an edit to it flags the
 memory, because the fingerprint is of its bytes. A known limit: re-saving a `.docx` or `.xlsx` without changing

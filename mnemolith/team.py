@@ -88,6 +88,7 @@ class Memory:
     meta: Dict[str, str] = field(default_factory=dict)  # header lines other than files, in the file's order
     files: List[Tuple[str, str]] = field(default_factory=list)  # (repo-relative path, fingerprint or "")
     problem: str = ""  # why this file can't be used as it is (a hand edit broke it), in words for the user
+    note: str = field(default="", compare=False)  # said once to the user (links promote left out); never written
 
     @property
     def id(self) -> str:
@@ -453,18 +454,50 @@ def split_link(root: Path, link: str) -> Tuple[str, str]:
     return (path, name.strip()) if path and name.strip() else (link, "")
 
 
-def section_text(text: str, name: str) -> Optional[str]:
+def is_markdown(path: str) -> bool:
+    """Whether a linked file is Markdown (.md, .markdown), whose fenced code blocks hold no headings."""
+    return Path(path).suffix.lower() in (".md", ".markdown")
+
+
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+
+
+def _in_fence(lines: List[str]) -> List[bool]:
+    """For each line, whether it's part of a fenced code block (CommonMark's basic rule): opened by 3+ backticks
+    or tildes indented up to 3 spaces (a backtick fence's info string can't hold a backtick), closed by the same
+    character, at least as many, indented up to 3 spaces, with only spaces or tabs after; an unclosed fence runs
+    to the end of the file."""
+    out, fence = [], ""
+    for line in lines:
+        if fence:
+            out.append(True)
+            m = _FENCE_CLOSE.match(line)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = ""
+            continue
+        m = _FENCE_OPEN.match(line)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+        out.append(bool(fence))
+    return out
+
+
+def section_text(text: str, name: str, markdown: bool = False) -> Optional[str]:
     """The part of a file called `name`: a function, class or setting (through the last line indented under it),
-    or a Markdown section (through the next heading of the same level). None if the file has no such part."""
+    or a Markdown section (through the next heading of the same level). None if the file has no such part.
+    With `markdown` (the file is .md or .markdown, see is_markdown), a line in a fenced code block never starts
+    or ends a section, so a `# comment` in a code sample isn't taken for a heading."""
     lines = text.replace("\r\n", "\n").split("\n")
+    fenced = _in_fence(lines) if markdown else [False] * len(lines)
     word = re.escape(name)
     heading = re.compile(r"^(#{1,6})\s+" + word + r"\s*#*\s*$", re.I)
     for i, line in enumerate(lines):
         m = heading.match(line)
-        if m:
+        if m and not fenced[i]:
             level = len(m.group(1))
             end = next((j for j in range(i + 1, len(lines))
-                        if re.match(r"^#{1," + str(level) + r"}\s", lines[j])), len(lines))
+                        if not fenced[j] and re.match(r"^#{1," + str(level) + r"}\s", lines[j])), len(lines))
             return "\n".join(l.rstrip() for l in lines[i:end]).strip()
     tries = [re.compile(r"^(\s*)" + _LEAD + r"[\w.<>\[\]*&\s]*?\b" + word + r"\b"),          # def product / class Product
              re.compile(r"^(\s*)[\"']?" + word + r"[\"']?\s*(?::|=|\+=)"),                    # timeout: 30 / "name": ... / X = 1
@@ -487,8 +520,8 @@ def section_text(text: str, name: str) -> Optional[str]:
     return None
 
 
-def _section_print(text: str, name: str) -> str:
-    part = section_text(text, name)
+def _section_print(text: str, name: str, markdown: bool = False) -> str:
+    part = section_text(text, name, markdown)
     return "missing" if part is None else hashlib.sha1(part.encode("utf-8")).hexdigest()[:12]
 
 
@@ -501,7 +534,7 @@ def _now(root: Path, link: str) -> str:
         if name:
             if not target.is_file():
                 return "missing"
-            return _section_print(target.read_bytes().decode("utf-8", errors="replace"), name)
+            return _section_print(target.read_bytes().decode("utf-8", errors="replace"), name, is_markdown(path))
         if target.is_file():
             return fingerprint(target)
         if not target.is_dir():
@@ -539,7 +572,7 @@ def _has_part(root: Path, file: str, name: str, saved: str) -> bool:
     except OSError:
         return False
     # a cheap look for the name first (case-blind, as Markdown headings match), before the part regexes
-    return name.lower() in text.lower() and _section_print(text, name) == saved
+    return name.lower() in text.lower() and _section_print(text, name, is_markdown(file)) == saved
 
 
 def _candidates_seen(root: Path, files: List[str], pool: List[str]) -> str:
@@ -1175,7 +1208,7 @@ def _free_name(root: Path, text: str) -> str:
 
 
 def add(root: Path, text: str, files: Optional[List[str]] = None, allow_soft: bool = False,
-        by: str = "", index: bool = True, max_files: Optional[int] = None) -> Memory:
+        by: str = "", index: bool = True, max_files: Optional[int] = None, stored: bool = False) -> Memory:
     """Writes a new team memory file, after the secret check. Raises SecretFound if the check finds something
     (allow_soft lets a person accept findings that only might be secrets; certain ones are always refused)."""
     from datetime import date
@@ -1186,10 +1219,10 @@ def add(root: Path, text: str, files: Optional[List[str]] = None, allow_soft: bo
         raise TeamError("Not shared. " + _too_long(text))
     if not exists(root):
         raise TeamError(f"This repo has no team memory yet. Start one with `mnemolith team init`.")
-    for p in files or []:
-        problem = server.part_of_document(p, root)
-        if problem:
-            raise TeamError(f"Not shared: {problem}")
+    # the same check as personal links; `stored`: links saved before (promote), see server.hash_in_part's proven
+    problem = server.link_problem(files or [], root, proven=stored)
+    if problem:
+        raise TeamError(f"Not shared: {problem}")
     from . import portability
     named, _missing = portability.mentioned_paths(text, root)  # "v1 (shop/api/v1.py) is frozen" depends on that file
     linked = []
@@ -1248,8 +1281,14 @@ def promote(root: Path, project: str, memory_id: str, allow_soft: bool = False) 
         raise TeamError(f"Not shared: the team already has this as {same.name}: \"{same.one_line[:200]}\" "
                         f"If yours says something more, edit that one: `mnemolith team edit {same.name} \"...\"`.")
     paths = [f.rsplit("@", 1)[0] for f in d["files"].split(",") if f]
-    mem = add(root, d["text"], paths, allow_soft)
+    # a part link with "#" in its name, saved before those were refused, points at nothing: left out, and said
+    dropped = [p for p in paths if server.hash_in_part(p, root, proven=True)]
+    paths = [p for p in paths if p not in dropped]
+    mem = add(root, d["text"], paths, allow_soft, stored=True)
     server.run("MEM.STATUS", memory_id, "superseded", "REASON", f"{MOVED} {mem.id}")
+    if dropped:
+        mem.note = (server.left_out(dropped) + " Add the right file to the team memory's `files:` if it depends on "
+                    "one.")
     return mem
 
 
@@ -1852,8 +1891,8 @@ def pr_check(root: Path, base: str) -> List[dict]:
                     continue
                 before = _git(root, "show", f"{start}:{path}")
                 after = (root / path).read_bytes().decode("utf-8", errors="replace") if (root / path).is_file() else None
-                was = _section_print(before, name) if before is not None else "missing"
-                now = _section_print(after, name) if after is not None else "missing"
+                was = _section_print(before, name, is_markdown(path)) if before is not None else "missing"
+                now = _section_print(after, name, is_markdown(path)) if after is not None else "missing"
                 if was != now:
                     why.append(f"`{name}` in `{path}` {'changed' if now != 'missing' else 'is gone'}")
             elif path in touched:
