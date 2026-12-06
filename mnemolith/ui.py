@@ -285,7 +285,8 @@ def api_attention(q, _body) -> dict:
             summary = memory_summary(m)
             if not summary["retired"]:
                 if repo:  # show what each file's contents are now, next to what the memory was based on
-                    now = server.content_hashes([f["path"] for f in summary["files"]], repo)
+                    now = server.content_hashes([f["path"] for f in summary["files"]], repo,  # in the saved kind
+                                                like={f["path"]: f["hash"] for f in summary["files"]})
                     for f in summary["files"]:
                         f["now"] = now.get(f["path"])
                 stale.append(summary)

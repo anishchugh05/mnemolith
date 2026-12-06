@@ -123,7 +123,7 @@ def _binary_changed(root: Path, path: str, saved: str) -> bool:
     p = _inside(root, path)
     if p is None or not p.is_file() or not team.is_binary(p):
         return False
-    return server.content_hashes([path], root)[path] != saved
+    return server.content_hashes([path], root, like={path: saved})[path] != saved
 
 
 def get_memory(memory_id: str) -> Optional[dict]:
@@ -175,7 +175,12 @@ def _inside(root: Path, path: str) -> Optional[Path]:
 def find_move(root: Path, path: str, blob: str) -> Optional[str]:
     """Where a missing file went: another file with exactly the saved contents, or git's own rename detection
     (for files that were moved and edited). Returns the new repo-relative path, or None. In a plain folder (no
-    git), only the same contents count, among the folder's files (team.files_in)."""
+    git), only the same contents count, among the folder's files (team.files_in). A document's content hash
+    ("c1-...", dochash) isn't a git blob, so it's never looked up in git's index: it's searched for like in a plain
+    folder (the files git lists, in a git repo), then git's rename detection."""
+    from . import dochash
+    if dochash.marked(blob):
+        return _same_contents_in_folder(root, path, blob) or _git_rename(root, path)
     if blob and blob != "missing":
         index = _git(root, "ls-files", "-s")
         if index is None and server.git_top_of(root) is None:
@@ -187,10 +192,14 @@ def find_move(root: Path, path: str, blob: str) -> Optional[str]:
                 return other
         untracked = [u for u in (_git(root, "ls-files", "-o", "--exclude-standard") or "").splitlines() if u]
         if untracked:
-            hashes = server.content_hashes(untracked, root)
+            hashes = server.content_hashes(untracked, root, like={u: blob for u in untracked})
             for other in untracked:
                 if hashes.get(other) == blob:
                     return other
+    return _git_rename(root, path)
+
+
+def _git_rename(root: Path, path: str) -> Optional[str]:
     for line in (_git(root, "diff", "HEAD", "-M40%", "--name-status") or "").splitlines():
         cols = line.split("\t")
         if len(cols) == 3 and cols[0].startswith("R") and cols[1] == path:
@@ -199,14 +208,15 @@ def find_move(root: Path, path: str, blob: str) -> Optional[str]:
 
 
 def _same_contents_in_folder(root: Path, path: str, blob: str) -> Optional[str]:
-    """A plain folder's file with the saved contents (git blob hash `blob`): same name first, then same suffix,
-    then the rest, within team's time and size budgets (shared with the search_pass it's in, if any)."""
+    """A plain folder's file with the saved contents (`blob`: a git blob hash, or a document's content hash,
+    compared as server.file_hash makes it): same name first, then same suffix, then the rest, within team's time
+    and size budgets (shared with the search_pass it's in, if any)."""
     from . import team
     budget = team._budget()
     files = [f for f in budget.files(root) if f != path]
     name, suffix = Path(path).name, Path(path).suffix
     pool = sorted(files, key=lambda f: (Path(f).name != name, Path(f).suffix != suffix))
-    return team.same_contents(root, pool, blob, server.blob_hash, budget)
+    return team.same_contents(root, pool, blob, lambda p, stop=None: server.file_hash(p, stop, like=blob), budget)
 
 
 # ---------- the rules ----------
@@ -366,7 +376,9 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
     links = _file_links(root, memory.get("files", ""))
     if not links:
         return None
-    current = server.content_hashes([p for _, p, _ in links], root, changing=True)
+    # a whole document saved with a byte hash is compared by bytes (server.file_hash)
+    current = server.content_hashes([p for _, p, _ in links], root, changing=True,
+                                    like={p: saved for link, p, saved in links if link == p})
     if server.CHANGING in current.values():
         return None  # a file is being written right now: read as "missing", it would be drafted as deleted
     key_words = _key_words(text)
@@ -591,7 +603,7 @@ def _draft(memory: dict, kind: str, text: str, reason: str, files: List[str], ro
 def drifted(draft: dict, root: Path) -> bool:
     """True when a file the draft was based on changed after it was drafted."""
     saved = draft.get("file_hashes") or {}
-    return bool(saved) and server.content_hashes(list(saved), root) != saved
+    return bool(saved) and server.content_hashes(list(saved), root, like=saved) != saved
 
 
 def drift_message(draft: dict) -> str:
@@ -1040,10 +1052,21 @@ def team_old_blob(root: Path, link: str, saved: str) -> Optional[str]:
         if name:
             match = team._section_print(data.decode("utf-8", errors="replace"), name, team.is_markdown(path)) == saved
         else:
-            match = hashlib.sha1(data.replace(b"\r\n", b"\n")).hexdigest()[:12] == saved
+            match = _team_print_of(data, path, saved) == saved
         if match:
             return blob
     return None
+
+
+def _team_print_of(data: bytes, path: str, saved: str) -> str:
+    """team._file_print of a version of a whole file from git history, of the kind `saved` is: a document's
+    content fingerprint ("c1-" + 12 hex) when `saved` is one, else the byte fingerprint."""
+    from . import dochash
+    if dochash.marked(saved) and dochash.is_document(path):
+        found = dochash.of_bytes(data, Path(path).suffix)
+        if found:
+            return dochash.MARK + found[:12]
+    return hashlib.sha1(data.replace(b"\r\n", b"\n")).hexdigest()[:12]
 
 
 def team_as_memory(root: Path, mem) -> dict:
@@ -1057,9 +1080,11 @@ def rules_files(root: Path, links, personal: bool = False) -> str:
     """Linked files in the shape the rules work on, "path@<git blob>": a saved hash that isn't a git blob (a team
     fingerprint, or the hash of a part of a file) becomes the blob of the version in history it matches, or ""
     when history has none, which the rules treat as needing judgment. A personal memory's whole-file links
-    already hold a git blob and stay as they are. Part links, team or personal, keep their #symbol, so the rules
-    compare only the part and a fix stays linked to it."""
-    from . import team
+    already hold a git blob (or a document's content hash, which the rules compare as it is) and stay as they
+    are. A team link to a document whose content fingerprint still matches gets the document's current hash, so
+    the rules see it unchanged even if it was saved again. Part links, team or personal, keep their #symbol, so the
+    rules compare only the part and a fix stays linked to it."""
+    from . import dochash, team
     out = []
     for link, saved in links:
         path, name = team.split_link(root, link)
@@ -1067,6 +1092,9 @@ def rules_files(root: Path, links, personal: bool = False) -> str:
             out.append(f"{link}@{saved}")
             continue
         if not saved or (root / path).is_dir():
+            continue
+        if not name and dochash.marked(saved) and team._now(root, link, like=saved) == saved:
+            out.append(f"{link}@{server.file_hash(root / path)}")  # same content (maybe saved again): unchanged
             continue
         blob = team_old_blob(root, link, saved) or ""
         out.append(f"{link}@{blob}")

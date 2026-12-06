@@ -440,8 +440,56 @@ flag the memory, and one that removes the part says `` `symbol` is no longer in 
 file.
 
 Any file type can be linked as a whole file (a PDF, a `.docx`, an `.xlsx`, an image), and an edit to it flags the
-memory, because the fingerprint is of its bytes. A known limit: re-saving a `.docx` or `.xlsx` without changing
-anything can still change its bytes, and then its memories are flagged.
+memory, because the fingerprint is of its bytes.
+
+A `.docx` or `.xlsx` is the exception: Word and Excel rewrite the whole file on every save, so it is hashed by what it
+says, and opening and saving it again without changing anything doesn't flag its memories. Its link is stored as
+`path@c1-<hash>`, where `c1-` names how the hash was made. What counts:
+- **Word:** the text of the body, headers, footers, footnotes, endnotes and comments, tables included, with
+  paragraph breaks and line breaks told apart. A field counts by its instruction (`DATE \@ "yyyy-MM-dd"`), not by
+  the date it shows, which Word refreshes on save. What someone entered in a legacy form field counts: a text
+  field's text, whether a checkbox is ticked, which dropdown entry is chosen. Hyperlink targets and the pictures
+  count too.
+- **Excel:** each sheet's name, whether it's hidden, and, in order, each cell's value; the workbook's defined
+  names (name, scope, value) and its date system (1900 or 1904). A cell with a formula counts by its formula, not
+  by its last result, which Excel recalculates on save (`NOW()`).
+- **Left out:** document properties, settings, styles, themes and zip details.
+
+So these edits flag nothing:
+- **Both:** formatting (bold, colours, number formats, hidden columns).
+- **Word:** the text a field shows (a date, a page number, a cross-reference, a custom document property); charts,
+  embedded objects and SmartArt; spaces at the start or end of a paragraph; and which picture sits where, as long
+  as the same pictures are in the document.
+- **Excel:** notes, charts, images, pivot tables and table definitions, and the values cached from a linked
+  workbook.
+
+A file that can't be read this way is hashed by its bytes as before, the same way every time, so a re-save of it
+does flag:
+- an encrypted file, or a damaged one, such as a workbook that names a sheet it doesn't hold;
+- one that unzips to over 200 MB or has over 5,000 parts;
+- one compressed other than the way Word and Excel do it (deflate), or in the ZIP64 format, which Office uses only
+  for files far over these limits;
+- one whose parts read for content hold over 20 MB of XML between them, nest it over 200 levels deep, or have a
+  DTD, which Word and Excel never write. Those parts are Word's body, headers, footers, footnotes, endnotes,
+  comments and relationship lists, and Excel's workbook, its relationship list, shared strings and sheets; other
+  parts, such as settings, aren't checked for these.
+
+A linked folder still counts the documents in it by their bytes.
+
+Links saved before this keep their byte hash, and upgrading flags nothing. Two cases flag once:
+- **Your own memories:** the first `recall` after the upgrade re-saves an unchanged document's link with its
+  content hash, and the memory's history says so ("plan.docx is now hashed by its content; unchanged"). If the
+  document is saved again before that first check, its bytes no longer match the old hash, so it's flagged once.
+  Confirming it stores the content hash.
+- **Team memories:** the memory files aren't rewritten for this. An old fingerprint is compared by bytes until
+  someone confirms or edits the memory, which records the content fingerprint. A document saved again before then
+  flags the memory once.
+
+Teammates should upgrade together. A Mnemolith from before this reads a `c1-` link as a file it can't find: it
+doesn't flag that link even when the document changes, and its `team confirm` of that memory is refused.
+
+The pull-request check (`mnemolith team check`) still lists a memory whose document was saved again in the branch,
+because it looks at which files the branch changed, not at their contents.
 
 If a linked file is gone, Mnemolith looks for where it went: a file with the same contents, or the only file with the
 same name. A part link is also matched by an identical part. `confirm` then relinks the memory. Files over 512 KB are
