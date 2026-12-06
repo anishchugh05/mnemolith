@@ -398,7 +398,7 @@ def export(projects: Optional[List[str]] = None) -> dict:
         by_project.setdefault(m["project"], []).append({
             "id": m["id"], "text": m["text"], "status": status, "source": m["source"],
             "session": d.get("session", ""), "saved_at": _iso(m["created_at"]),
-            "files": _files(m["files"]),
+            "files": [{"path": f["path"], "hash": f["hash"]} for f in _files(m["files"])],  # as stored, no labels
             "history": [{"at": _iso(t), "event": e, "details": det} for t, e, det in history],
         })
     names = sorted(set(by_project) | ({p for p in (wanted or ())}), key=str.lower)

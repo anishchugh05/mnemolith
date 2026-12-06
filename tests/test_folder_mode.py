@@ -529,7 +529,7 @@ def test_claude_desktop_refuses_a_folder_whose_name_another_project_has(desktop,
     other.mkdir(parents=True)
     db.values[server.REPO_KEY + "notes"] = str(other)
     done, message = connect.connect_claude_desktop(str(folder))
-    assert not done and "same folder name" in message
+    assert not done and "same name" in message
     assert not desktop.exists()
 
 

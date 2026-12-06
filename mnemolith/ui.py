@@ -13,7 +13,7 @@ import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
@@ -40,14 +40,132 @@ def _pairs(reply) -> dict:
     return dict(zip(reply[0::2], reply[1::2]))
 
 
-def _files(files: str) -> list:
-    """"a.py@<hash>,b.yml@<hash>" -> [{"path": "a.py", "hash": "<hash>"}, ...]"""
+def _files(files: str, root: Optional[Path] = None, texts: Optional[dict] = None) -> list:
+    """"a.py@<hash>,README.md#Setup@<hash>" -> [{"path": "a.py", "hash": "<hash>", ...}, ...]: each link as it's
+    stored ("path", "hash") and as a person reads it (see describe_link). `root`, the project's folder when it's
+    known, tells a code part's kind (function, class, setting) and a real file whose name holds "#". `texts`: one
+    cache for a whole request (files read, part kinds found), so a list of memories reads each file once."""
     out = []
+    texts = {} if texts is None else texts
     for f in files.split(","):
         if f:
             path, _, h = f.rpartition("@") if "@" in f else (f, "", "")
-            out.append({"path": path, "hash": h})
+            out.append({"path": path, "hash": h, **describe_link(path, root, texts)})
     return out
+
+
+# What kind of file a link points at, in words, from its suffix.
+KINDS = {
+    "Word document": (".docx", ".doc", ".docm", ".odt", ".rtf", ".pages"),
+    "Excel workbook": (".xlsx", ".xls", ".xlsm", ".ods", ".numbers"),
+    "PowerPoint": (".pptx", ".ppt", ".odp", ".key"),
+    "PDF": (".pdf",),
+    "Markdown": (".md", ".markdown"),
+    "Text": (".txt", ".text", ".rst", ".log"),
+    "CSV": (".csv", ".tsv"),
+    "Image": (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".svg", ".ico"),
+    "Python": (".py", ".pyi"), "JavaScript": (".js", ".mjs", ".cjs", ".jsx"), "TypeScript": (".ts", ".tsx"),
+    "Java": (".java",), "Kotlin": (".kt", ".kts"), "Go": (".go",), "Rust": (".rs",), "Ruby": (".rb",),
+    "PHP": (".php",), "C": (".c", ".h"), "C++": (".cpp", ".cc", ".cxx", ".hpp", ".hh"), "C#": (".cs",),
+    "Swift": (".swift",), "Scala": (".scala",), "Shell script": (".sh", ".bash", ".zsh"), "SQL": (".sql",),
+    "HTML": (".html", ".htm"), "CSS": (".css", ".scss"), "JSON": (".json",), "YAML": (".yml", ".yaml"),
+    "TOML": (".toml",), "XML": (".xml",),
+}
+_KIND_OF = {suffix: kind for kind, suffixes in KINDS.items() for suffix in suffixes}
+MAX_PART_FILE = 1_000_000  # a text file bigger than this isn't read to list its parts or tell a part's kind
+
+
+def kind_of(path: str) -> str:
+    """"Plan 2027.docx" -> "Word document"; "File" when the suffix says nothing we know."""
+    return _KIND_OF.get(PurePosixPath(path).suffix.lower(), "File")
+
+
+def describe_link(link: str, root: Optional[Path] = None, texts: Optional[dict] = None) -> dict:
+    """A link without its hash ("docs/Plan.docx", "README.md#Setup") in a person's words: {"file", "name", "folder",
+    "kind", "part", "part_kind"}. part is "" for a whole file. part_kind is "section" for a part of a Markdown file;
+    for other text files "function", "class" or "setting" when the part's first line says (read from `root`, which
+    must be the project's folder), else "part". `texts` caches files read, for a list of links."""
+    if root:
+        file, part = team.split_link(root, link)
+    else:  # split as split_link does, without asking the disk whether a file's own name holds the "#"
+        file, _, part = link.rpartition("#")
+        part = part.strip()
+        if not file or not part:
+            file, part = link, ""
+    p = PurePosixPath(file)
+    kind = "Folder" if root and (root / file).is_dir() else kind_of(file)
+    part_kind = ""
+    if part:
+        part_kind = "section" if team.is_markdown(file) else _part_kind(root, file, part, texts)
+    return {"file": file, "name": p.name, "folder": "" if str(p.parent) == "." else p.parent.as_posix(),
+            "kind": kind, "part": part, "part_kind": part_kind}
+
+
+# A code part's kind, kept across requests while its file is unchanged (same size, modification time and inode):
+# finding a part scans the whole file (team.section_text), so a list of memories linked to parts of one big file
+# would otherwise scan it once per part on every refresh.
+MAX_KINDS_KEPT = 4096
+KIND_SECONDS = 0.15  # the most one request spends finding parts it hasn't seen; the rest read "part" this time
+_kinds: dict = {}
+_kinds_lock = threading.Lock()
+
+
+def _part_kind(root: Optional[Path], file: str, part: str, texts: Optional[dict]) -> str:
+    """The kind of a code part ("function", "class", "setting"), or "part" when it can't be told. `texts` is the
+    request's cache. Its keys are tuples, ("text", file), ("kind", file, part) and ("deadline",), so no file name
+    can collide with them. Only a definitive answer is kept across requests: one found in the file's text, or one
+    about a file that is stably too big or not text. A failed stat or read shows "part" this time and is tried again
+    next time."""
+    full = _inside(root, file) if root else None
+    if full is None:
+        return "part"
+    texts = {} if texts is None else texts
+    if ("kind", file, part) in texts:
+        return texts[("kind", file, part)]
+    try:
+        st = full.stat()
+    except OSError:
+        return "part"  # not kept: maybe it's there next time
+    key = (str(full), st.st_size, st.st_mtime_ns, st.st_ino, part)
+    with _kinds_lock:
+        kept = _kinds.get(key)
+    if kept is None:
+        deadline = texts.setdefault(("deadline",), time.monotonic() + KIND_SECONDS)
+        if time.monotonic() > deadline:
+            return "part"  # not kept: a later request finds it
+        if ("text", file) not in texts:
+            try:
+                small = full.is_file() and st.st_size <= MAX_PART_FILE and not team.is_binary(full)
+                texts[("text", file)] = full.read_bytes().decode("utf-8", errors="replace") if small else None
+            except OSError:
+                texts[("kind", file, part)] = "part"  # this request only; never kept as an answer
+                return "part"
+        text = texts[("text", file)]
+        found = team.section_text(text, part) if text is not None else None
+        kept = team.part_kind(found.split("\n", 1)[0]) if found else "part"
+        with _kinds_lock:
+            while len(_kinds) >= MAX_KINDS_KEPT:
+                _kinds.pop(next(iter(_kinds)))  # the oldest
+            _kinds[key] = kept
+    texts[("kind", file, part)] = kept
+    return kept
+
+
+def _inside(root: Path, rel: str) -> Optional[Path]:
+    """root/rel, if that's inside the project's folder once symlinks are followed; None for an absolute path, one
+    with "..", or one that leads outside (a symlink pointing out of the folder)."""
+    if not rel or "\0" in rel:
+        return None
+    if PurePosixPath(rel.replace("\\", "/")).is_absolute() or Path(rel).is_absolute() or Path(rel).drive:
+        return None
+    if ".." in PurePosixPath(rel.replace("\\", "/")).parts:
+        return None
+    try:
+        full = (root / rel).resolve()
+        full.relative_to(root.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return full
 
 
 def all_memories() -> list:
@@ -102,9 +220,9 @@ def last_reason(memory_id: str) -> str:
 FILE_CHANGE = "since this was saved"
 
 
-def memory_summary(m: dict) -> dict:
+def memory_summary(m: dict, root: Optional[Path] = None, texts: Optional[dict] = None) -> dict:
     out = {"id": m["id"], "text": m["text"], "status": m["status"], "source": m["source"],
-           "created_at": int(m["created_at"]), "files": _files(m["files"])}
+           "created_at": int(m["created_at"]), "files": _files(m["files"], root, texts)}
     if m["status"] == "stale":
         out["reason"] = last_reason(m["id"])
         out["retired"] = not out["reason"].endswith(FILE_CHANGE)
@@ -151,12 +269,28 @@ def api_projects(_q, _body) -> dict:
     for name, p in projects.items():
         repo = repos.get(name)
         p["repo"] = repo if repo and Path(repo).is_dir() else None
-        p["github"] = repo_tools.github_remote(Path(p["repo"])) if p["repo"] else None
+        p["github"] = _github(p["repo"]) if p["repo"] else None
     on = mender.enabled()
     for name, p in projects.items():
         p["fixes"] = mender.waiting(name) if on and p["counts"]["stale"] else 0
     order = sorted(projects.values(), key=lambda p: (-p["counts"]["stale"], p["name"].lower()))
     return {"projects": order, "version": __version__, "mender": on}
+
+
+# "owner/name" of a project folder's GitHub remote, or None (a plain folder, or a git repo without one). Reading it
+# runs `git config`, about 4 ms a project, so the answer is kept a minute per folder instead of on every page load.
+GITHUB_SECONDS = 60.0
+_githubs: dict = {}
+
+
+def _github(folder: str) -> Optional[str]:
+    now = time.monotonic()
+    hit = _githubs.get(folder)
+    if hit and now - hit[0] < GITHUB_SECONDS:
+        return hit[1]
+    value = repo_tools.github_remote(Path(folder))
+    _githubs[folder] = (now, value)
+    return value
 
 
 def api_discover(_q, _body) -> dict:
@@ -258,11 +392,15 @@ def api_memories(q, _body) -> dict:
     query = q.get("q", "").strip()
     by_id = {m["id"]: m for m in all_memories() if m["project"] == project}
     engine_status = "stale" if status == "retired" else status
+    repo = repo_for(project)
+    texts = {}  # each linked file is read once for the whole list
     if query:
         hits = server.run("MEM.SEARCH", project, 50, "STATUS", engine_status, "VECTOR", *server.embed(query))
-        items = [dict(memory_summary(by_id[mid]), score=round(float(sc), 3)) for mid, sc, _t in hits if mid in by_id]
+        items = [dict(memory_summary(by_id[mid], repo, texts), score=round(float(sc), 3))
+                 for mid, sc, _t in hits if mid in by_id]
     else:
-        items = [memory_summary(m) for m in by_id.values() if engine_status == "any" or m["status"] == engine_status]
+        items = [memory_summary(m, repo, texts) for m in by_id.values()
+                 if engine_status == "any" or m["status"] == engine_status]
         items.sort(key=lambda m: -m["created_at"])
     if status in ("stale", "retired"):  # split the engine's one "stale" into its two meanings
         items = [m for m in items if m.get("retired") == (status == "retired")]
@@ -279,10 +417,10 @@ def api_attention(q, _body) -> dict:
     project = _need(q, "project")
     repo = repo_for(project)
     just_went_stale = server.check_staleness(project, repo) if repo else []
-    stale = []
+    stale, texts = [], {}
     for m in all_memories():
         if m["project"] == project and m["status"] == "stale":
-            summary = memory_summary(m)
+            summary = memory_summary(m, repo, texts)
             if not summary["retired"]:
                 if repo:  # show what each file's contents are now, next to what the memory was based on
                     now = server.content_hashes([f["path"] for f in summary["files"]], repo,  # in the saved kind
@@ -421,7 +559,7 @@ def api_team(q, _body) -> dict:
         what = changes.get(m.name, [])
         item = {"id": m.id, "name": m.name, "text": m.one_line, "status": m.status, "author": m.meta.get("author", ""),
                 "created": m.meta.get("created", ""), "path": m.path.relative_to(repo).as_posix(),
-                "files": [{"path": p, "hash": fp} for p, fp in m.files], "changed": what,
+                "files": [{"path": p, "hash": fp, **describe_link(p, repo)} for p, fp in m.files], "changed": what,
                 "moved": bool(what) and all(" moved to " in w for w in what),
                 "conflicted": team.conflicted(m), "unreadable": not m.readable, "problem": m.problem,
                 "confirmed": m.meta.get("confirmed", ""), "edited": m.meta.get("edited", ""),
@@ -575,7 +713,7 @@ def api_memory(q, _body) -> dict:
             "share_warning": team.warning_on(),
             "id": d["id"], "text": d["text"], "project": d["project"], "status": d["status"],
             "source": d["source"], "session": d["session"], "created_at": int(d["created_at"]),
-            "files": _files(d["files"]),
+            "files": _files(d["files"], repo),
             "history": [{"at": int(t), "event": e, "details": det} for t, e, det in d["history"]],
             "retired": d["status"] == "stale" and not next(
                 (det for _t, e, det in reversed(d["history"]) if "->" in e), "").endswith(FILE_CHANGE)}
@@ -590,7 +728,8 @@ def api_confirm(_q, body) -> dict:
     repo = repo_for(project)
     if repo is None and _files(_pairs(got)["files"]):
         raise ApiError(409, "Can't re-link this memory's files from here: the dashboard doesn't know where the "
-                            f"{project} repo is yet. Use your AI tool in that repo once, then try again.")
+                            f"{project} folder is yet. Open your AI tool in that folder once, or add it with Add "
+                            f"project, then try again.")
     try:
         server.confirm(memory_id, repo)
     except (server.LinkGone, server.FileBusy) as e:
@@ -671,6 +810,238 @@ def api_export(q, _body) -> dict:
             "data": portability.export([project] if project else None)}
 
 
+# ---------- Add a note, and rewording your own memories ----------
+# These save into the project the dashboard names (MEM.ADD <project> ..., linked from that project's folder), never
+# into the project of the folder the dashboard process happens to run in (server.project_name / repo_root).
+
+MAX_LISTED = 200   # files /api/files returns at most
+MAX_WALKED = 5000  # files a plain folder's walk lists at most, before the search filters them
+
+
+def _file_entry(root: Path, rel: str) -> dict:
+    full = root / rel
+    return {"path": rel, **describe_link(rel, root), "text": not team.is_binary(full)}  # root: "a#b.md" is one file
+
+
+def api_files(q, _body) -> dict:
+    """The project's files a note can be linked to (team.files_in: what git tracks or would track, or a plain
+    folder's walk), those whose path holds `q` (any case), at most MAX_LISTED. Nothing outside the project's folder:
+    a symlink that leads out of it is left out."""
+    project = _need(q, "project")
+    root = _repo_or_error(project)
+    query = q.get("q", "").strip().lower()
+    listed = team.files_in(root, limit=MAX_WALKED)
+    files, more = [], len(listed) >= MAX_WALKED
+    for rel in listed:
+        if query and query not in rel.lower():
+            continue
+        if not team.linkable(rel) or _inside(root, rel) is None or _private_at(root, rel) or not (root / rel).is_file():
+            continue
+        if len(files) >= MAX_LISTED:
+            more = True
+            break
+        files.append(_file_entry(root, rel))
+    return {"files": files, "more": more}
+
+
+def _private(rel: str) -> bool:
+    """A file that can hold passwords or keys: an .env file (.env, .env.local, ...), or anything inside .git. Names
+    are compared lower-cased: on macOS and Windows disks .ENV and .Git/config are the same files."""
+    parts = [part.lower() for part in PurePosixPath(rel.replace("\\", "/")).parts]
+    return ".git" in parts or bool(parts) and parts[-1].startswith(".env")
+
+
+def _private_at(root: Path, rel: str) -> bool:
+    """_private for the path as written and for the file it really is: a symlink in the folder that leads to an
+    .env file or into .git is refused too. When where it really leads can't be worked out, it's refused (True):
+    in doubt, a file is never taken as safe to read."""
+    if _private(rel):
+        return True
+    full = _inside(root, rel)
+    if full is None:
+        return False
+    try:
+        return _private(full.relative_to(root.resolve()).as_posix())
+    except (OSError, ValueError):
+        return True  # refuse when in doubt
+
+
+def _project_file(root: Path, path: str) -> str:
+    """`path` as a link's path in this project, if it names a file inside the project's folder; else ApiError."""
+    rel = server.relative(path, root) if not Path(path).is_absolute() else path
+    if _inside(root, rel) is None or not team.linkable(rel):
+        raise ApiError(400, f"{path} isn't in this project's folder.")
+    if _private_at(root, rel):
+        raise ApiError(400, f"{rel} can hold passwords or keys, so it can't be linked or read here.")
+    if not (root / rel).is_file():
+        raise ApiError(404, f"There's no file {rel} in this project's folder.")
+    return rel
+
+
+def api_parts(q, _body) -> dict:
+    """The parts of one of the project's text files a note can be linked to (team.parts_of). A document, picture or
+    other file that isn't text has none: it's linked as a whole file."""
+    project = _need(q, "project")
+    root = _repo_or_error(project)
+    rel = _project_file(root, _need(q, "path"))
+    out = _file_entry(root, rel)
+    full = root / rel
+    if not out["text"]:
+        return dict(out, parts=[], message=f"{out['name']} is linked as a whole file.")
+    if full.stat().st_size > MAX_PART_FILE:
+        return dict(out, parts=[], message=f"{out['name']} is too big to list its parts. Link the whole file.")
+    text = full.read_bytes().decode("utf-8", errors="replace")  # read as team._now reads a part
+    return dict(out, parts=team.parts_of(text, team.is_markdown(rel)), message="")
+
+
+def _note_text(body) -> str:
+    text = body.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ApiError(400, "Write the note first.")
+    size = len(" ".join(text.split()))  # counted as remember counts it
+    if size > server.MAX_FACT:
+        raise ApiError(400, f"That's {size:,} characters, too long for one memory (the limit is {server.MAX_FACT:,}). "
+                            f"Keep it to a sentence or two, and link the file that holds the details.")
+    return text.strip()
+
+
+def _note_links(root: Path, links) -> list:
+    """The links a note asked for, checked: inside the project's folder, allowed (server.link_problem, whose own
+    sentence is shown), and pointing at a file, or a part, that's there now."""
+    if not isinstance(links, list) or not all(isinstance(x, str) for x in links):
+        raise ApiError(400, "files must be a list of paths.")
+    out = []
+    for link in dict.fromkeys(x.strip() for x in links if x.strip()):
+        file, part = team.split_link(root, link)
+        _project_file(root, file)
+        problem = server.link_problem([link], root)
+        if problem:
+            raise ApiError(400, f"Not saved: {problem}")
+        if part and server.content_hashes([link], root)[link] == "missing":
+            raise ApiError(400, f"Not saved: {file} has no part called \"{part}\". Pick one from its list of parts, "
+                                f"or link the whole file.")
+        out.append(server.relative(link, root))
+    return out
+
+
+def _close_ones(close) -> list:
+    return [{"id": mid, "text": text, "similarity": round(sc, 2)} for mid, sc, text in close]
+
+
+def api_note(_q, body) -> dict:
+    """Saves a note a person wrote into the project they chose, linked to files or parts of files in its folder.
+    Like remember: a note the engine finds already known is not stored again (outcome "duplicate"), and a very
+    close one is saved and named (outcome "possible_conflict", with `related`), as are other close memories."""
+    project = _need(body, "project")
+    text = _note_text(body)
+    root = _repo_or_error(project)
+    links = _note_links(root, body.get("files") or [])
+    vector = server.embed(text)
+    try:
+        linked = server.link_files(links, root) if links else ""
+    except server.FileBusy as e:
+        raise ApiError(409, str(e))
+    mem_id, outcome, related = server.add_memory(project, text, linked, source="dashboard", vector=vector)
+    if outcome == "duplicate":
+        return {"ok": True, "id": mem_id, "outcome": outcome, "related": None, "close": [],
+                "message": f"You already have this as {mem_id}, so nothing new was saved."}
+    related_sim, close, _others = server.nearby(project, vector, mem_id, related)
+    out = {"ok": True, "id": mem_id, "outcome": outcome, "related": None, "close": _close_ones(close),
+           "message": f"Saved as {mem_id}."}
+    if outcome == "possible_conflict" and related:
+        old = _pairs(server.run("MEM.GET", related) or [])
+        out["related"] = {"id": related, "text": old.get("text", ""),
+                          "similarity": round(related_sim, 2) if related_sim is not None else None}
+        out["message"] += f" It may say the same as {related}; keep one of them under Needs a decision."
+    elif close:
+        out["message"] += f" Possible duplicate of {close[0][0]}."
+    return out
+
+
+REWORDED = "reworded in the dashboard (was {old})"
+
+
+def api_memory_edit(_q, body) -> dict:
+    """Rewords one of your own memories: saves the new wording as a new memory that replaces the old one, in one
+    engine command (MEM.ADD <project> <text> ... REPLACES <old id>), in the old memory's project. Its links are
+    copied as they were saved, hashes and all, so a file change isn't hidden by rewording: a memory waiting for a
+    decision (stale since a linked file changed) is still waiting after it. Only active or stale memories; a
+    retired or replaced one, or a team memory, is refused."""
+    memory_id = _need(body, "id")
+    if memory_id.startswith(team.PREFIX):
+        raise ApiError(409, "That's a team memory. Change its wording on the Team memory page, so your team gets it "
+                            "too.")
+    text = _note_text(body)
+    got = server.run("MEM.GET", memory_id)
+    if got is None:
+        raise ApiError(404, "No memory with that id.")
+    old = _pairs(got)
+    reason = last_reason(memory_id) if old["status"] == "stale" else ""
+    if old["status"] == "superseded":
+        raise ApiError(409, f"{memory_id} was already replaced by a newer memory, so it can't be changed. Change the "
+                            f"newer one instead.")
+    if old["status"] == "stale" and not reason.endswith(FILE_CHANGE):
+        raise ApiError(409, f"{memory_id} was retired, so it can't be changed.")
+    if " ".join(text.split()) == " ".join(old["text"].split()):
+        raise ApiError(400, "That's the same wording as before. Nothing changed.")
+    vector = server.embed(text)  # the slow part, done before the last look at the memory
+    # Retired or replaced meanwhile (by another tool)? The engine refuses a replaced one itself, but would take a
+    # retired one and bring it back as active, so its status and reason are read again right before the save.
+    # (Only an engine command that checks the reason too could close the last moment between the two.)
+    now = _pairs(server.run("MEM.GET", memory_id) or [])
+    if now.get("status") != old["status"] or (old["status"] == "stale" and last_reason(memory_id) != reason):
+        raise ApiError(409, f"Not saved: {memory_id} changed while you were editing it, so nothing was changed. "
+                            f"Reload it and try again.")
+    try:
+        new_id, outcome, related = server.add_memory(old["project"], text, old.get("files", ""), source="dashboard",
+                                                     vector=vector, replaces=memory_id)
+    except redis.ResponseError as e:
+        if "unknown MEM.ADD option" in str(e):
+            raise ApiError(409, "Not saved: the running Mnemolith engine is older than this dashboard and can't "
+                                "save a new wording yet. Run `mnemolith start` in a terminal, then try again.")
+        if str(e).startswith("REPLACES:"):
+            raise ApiError(409, f"Not saved: {memory_id} changed while saving, so nothing was changed. Reload it and "
+                                f"try again.")
+        raise
+    out = {"ok": True, "id": new_id, "old_id": memory_id, "status": old["status"], "related": None,
+           "message": f"Saved the new wording as {new_id}; it replaces {memory_id}."}
+    # The new memory exists and the old one is replaced. What follows only records that, so a failure here is told
+    # as a note with the new id, never as an error (a retry would be refused: the old memory is already replaced).
+    recorded = False
+    try:
+        # The engine records the replace on the old memory ("replaced by <new>: ..."); this records it on the new
+        # one, in one call. A memory made from a stale one is set stale with a reason that names the rewording and
+        # ends with the old file-change reason ("... since this was saved"), so it still waits for that decision.
+        why = REWORDED.format(old=memory_id) + (f"; {reason}" if old["status"] == "stale" else "")
+        server.run("MEM.STATUS", new_id, old["status"], "REASON", why)
+        recorded = True
+        _close_conflicts_of(old["project"], memory_id, new_id)
+        if outcome == "possible_conflict" and related:
+            out["related"] = {"id": related, "text": _pairs(server.run("MEM.GET", related) or []).get("text", "")}
+    except (redis.RedisError, server.EngineDown) as e:
+        left = ""
+        if old["status"] == "stale" and not recorded:
+            left = (f" For now {new_id} shows as active; it's flagged again when its files are next checked, "
+                    f"because it still has the old file versions.")
+        out["note"] = (f"The new wording is saved as {new_id}, but the dashboard couldn't finish recording the "
+                       f"change: {e}.{left}")
+    return out
+
+
+def _close_conflicts_of(project: str, memory_id: str, new_id: str) -> None:
+    """After `memory_id` is reworded as `new_id`: closes an open "possible duplicate or contradiction" pair between
+    the old memory and a neighbour only when the engine has paired that same neighbour with the new wording, so the
+    decision moved to the new pair and none is lost. The engine compares the new wording with its nearest memory
+    only, so every other pair of the old memory stays open (it shows the replaced memory). Closed with KEEP, the
+    engine's only way to close a pair without retiring either memory."""
+    rows = server.run("MEM.CONFLICTS", project)
+    re_paired = {older if newer == new_id else newer for newer, _nt, older, _ot, _sim in rows
+                 if new_id in (newer, older)}
+    for newer, _nt, older, _ot, _sim in rows:
+        if memory_id in (newer, older) and (older if newer == memory_id else newer) in re_paired:
+            server.run("MEM.RESOLVE", newer, older, "KEEP")
+
+
 def api_tools(_q, _body) -> dict:
     installed = connect.detected()
     return {"tools": [{"id": t, "label": connect.LABELS[t], "installed": t in installed,
@@ -726,6 +1097,10 @@ ROUTES = {
     ("GET", "/api/import/scan"): api_import_scan,
     ("POST", "/api/import"): api_import,
     ("GET", "/api/export"): api_export,
+    ("GET", "/api/files"): api_files,
+    ("GET", "/api/parts"): api_parts,
+    ("POST", "/api/note"): api_note,
+    ("POST", "/api/memory/edit"): api_memory_edit,
     ("GET", "/api/tools"): api_tools,
     ("POST", "/api/tools/connect"): api_tool_connect,
     ("POST", "/api/tools/disconnect"): api_tool_disconnect,

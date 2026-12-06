@@ -455,3 +455,48 @@ def test_a_near_identical_neighbour_gets_a_conflict_not_a_merge(scratch):
     assert rows == [(new, other)]
     statuses = {mid: st for mid, st, _f, _t in scratch.state()[0]}
     assert statuses == {other: "active", old: "superseded", new: "active"}
+
+
+@pytest.mark.engine
+@needs_engine
+def test_a_dashboard_edit_closes_the_replaced_memorys_conflict_and_the_engine_flags_the_new_one(scratch, monkeypatch):
+    """ui.api_memory_edit on a real engine: the old memory's open pair is closed (kept, as "Both are true"), and the
+    engine itself flags the new wording against the same neighbour, so the decision isn't lost, only moved."""
+    from mnemolith import ui
+    monkeypatch.setattr(server, "_db", scratch.db)
+    monkeypatch.setattr(server.engine, "ensure_running", lambda: pytest.fail("never start the real engine"))
+    monkeypatch.setattr(server, "embed", lambda text: [str(x) for x in SAME])
+    neighbour, _, _ = scratch.add("X's budget comes from settings", CLOSE)
+    old, outcome, related = scratch.add("X uses a 2 s budget", SAME)
+    assert (outcome, related) == ("possible_conflict", neighbour)
+    assert [(r[0], r[2]) for r in scratch.db.execute_command("MEM.CONFLICTS", "shop")] == [(old, neighbour)]
+    out = ui.api_memory_edit({}, {"id": old, "text": "X uses a 2 s budget, set in settings."})
+    new = out["id"]
+    assert out["related"] == {"id": neighbour, "text": "X's budget comes from settings"} and "note" not in out
+    assert [(r[0], r[2]) for r in scratch.db.execute_command("MEM.CONFLICTS", "shop")] == [(new, neighbour)]
+    events = [event for _t, event, _d in scratch.why(old)["history"]]
+    assert events[-2:] == ["active -> superseded", "resolved"]  # closed by the dashboard, after the replace
+    assert {mid: st for mid, st, _f, _t in scratch.state()[0]} == {neighbour: "active", old: "superseded",
+                                                                   new: "active"}
+
+
+@pytest.mark.engine
+@needs_engine
+def test_a_dashboard_edit_leaves_open_a_pair_the_engine_doesnt_re_pair(scratch, monkeypatch):
+    """Two open pairs on a real engine: B-A (B's nearest is A) and C-B (C's nearest is B). B is reworded with the same
+    vector; the engine pairs the new wording with A only. B-A is closed, C-B stays open, newB-A is open."""
+    from mnemolith import ui
+    monkeypatch.setattr(server, "_db", scratch.db)
+    monkeypatch.setattr(server.engine, "ensure_running", lambda: pytest.fail("never start the real engine"))
+    monkeypatch.setattr(server, "embed", lambda text: [str(x) for x in SAME])
+    a, _, _ = scratch.add("X's budget comes from settings", CLOSE)
+    b, outcome, related = scratch.add("X uses a 2 s budget", SAME)
+    assert (outcome, related) == ("possible_conflict", a)
+    c, outcome, related = scratch.add("X's budget is set per request", [0.85, 0.0, 0.52678, 0.0])  # 0.85 with B
+    assert (outcome, related) == ("possible_conflict", b)
+
+    def pairs():
+        return sorted((r[0], r[2]) for r in scratch.db.execute_command("MEM.CONFLICTS", "shop"))
+    assert pairs() == sorted([(b, a), (c, b)])
+    new = ui.api_memory_edit({}, {"id": b, "text": "X uses a 2 s budget, set in settings."})["id"]
+    assert pairs() == sorted([(c, b), (new, a)])  # C's decision isn't lost; A's moved to the new wording

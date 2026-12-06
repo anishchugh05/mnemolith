@@ -90,7 +90,8 @@ A team memory session cost about $0.15 per task, a little more than a notes file
 
 ## What it looks like
 
-The dashboard (`mnemolith ui`): memories whose files changed wait for a decision, with the file versions side by side.
+The dashboard (`mnemolith ui`): memories whose files changed wait for a decision, with each linked file and whether it
+changed.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://mnemolith.dev/assets/dashboard-dark.png">
@@ -188,6 +189,15 @@ nothing is installed system-wide, and `mnemolith uninstall` removes it.
 Already keep notes for your AI in `CLAUDE.md`, `AGENTS.md`, or Cursor rules? Run `mnemolith import` in the repo
 (or use **Import notes** in the dashboard) to turn them into memories, linked to the files they mention.
 
+You don't need an AI tool to manage memories. In the dashboard you can:
+- add a project folder with **Add project**: choose it, or paste its location;
+- write a memory yourself with **Add a note**. Link it to files in the project's folder, or to one part of a text file
+  (a Markdown section, or a function, class or setting in code). A Word, Excel or PDF file is linked as a whole file.
+- reword one of your own memories with **Edit…** in its details. The new wording is saved as a new memory that
+  replaces the old one, linked to the same file versions, so a memory waiting for a decision still waits.
+
+In the memory lists and a memory's details, each link is shown by file name, type, part and folder.
+
 Memories are kept per project, named after the project's folder, so different projects don't mix. In a git repo
 that's the repo's top folder. Any other folder works too: there it's the nearest folder you added to Mnemolith
 (`mnemolith add`, the dashboard, or Claude Desktop's `--folder`), else the folder your AI tool was opened in. The
@@ -208,7 +218,7 @@ memories as project instructions, so review new ones in `mnemolith ui` the way y
 |---|---|
 | `mnemolith setup` | One-time setup: engine, model, and AI tools |
 | `mnemolith add` | Adds the project folder you're in (or a path: a git repo or any folder) so the dashboard can check its files; the dashboard can also find git repos and add them for you |
-| `mnemolith ui` | Opens the dashboard: see what your AI remembers, and confirm, fix or retire memories whose files changed |
+| `mnemolith ui` | Opens the dashboard: see what your AI remembers, add notes, reword your own memories, and confirm, fix or retire memories whose files changed |
 | `mnemolith import` | Turns the notes in `CLAUDE.md`, `AGENTS.md`, and Cursor rules into memories; shows them first and asks |
 | `mnemolith remove` | Removes a project (default: the one you're in), like **Remove project** in the dashboard: its memories are retired, not deleted |
 | `mnemolith export` | Saves memories, with their linked files and history, to a JSON file (`-p` for one project) |

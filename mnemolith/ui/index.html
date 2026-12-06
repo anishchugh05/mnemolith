@@ -278,12 +278,11 @@ ol.timeline .details { font-size: var(--t-sm); color: var(--ink-2); margin: 1px 
 }
 .add-project:active { transform: scale(0.98); }
 .add-project[aria-current="true"] { background: var(--rail-active); border-style: solid; border-color: var(--rail-active); }
-.source-tabs { margin-bottom: var(--s4); }
-.repo-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 12px 16px; }
-.repo-row + .repo-row { border-top: 1px solid var(--rule); }
-.repo-row .name { font-weight: 500; overflow-wrap: anywhere; }
-.repo-row .where { display: block; font-size: var(--t-xs); color: var(--ink-2); overflow-wrap: break-word; }
-.repo-row .gh { display: block; font-size: var(--t-xs); color: var(--ink-2); }
+.folder-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 12px 16px; }
+.folder-row + .folder-row { border-top: 1px solid var(--rule); }
+.folder-row .name { font-weight: 500; overflow-wrap: anywhere; }
+.folder-row .where { display: block; font-size: var(--t-xs); color: var(--ink-2); overflow-wrap: break-word; }
+.folder-row .remote-link { display: block; font-size: var(--t-xs); }
 .added-word { font-size: var(--t-xs); font-weight: 600; color: var(--fresh); display: inline-flex; gap: 6px; align-items: center; }
 .path-form { display: flex; gap: var(--s2); flex-wrap: wrap; margin-top: 6px; }
 .path-label { display: block; margin-top: var(--s5); font-size: var(--t-sm); font-weight: 500; }
@@ -387,6 +386,39 @@ ol.timeline .details { font-size: var(--t-sm); color: var(--ink-2); margin: 1px 
 .share-form .findings { color: var(--stale); }
 .team-edit textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); color: var(--ink); resize: vertical; }
 .share-form label { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; color: var(--ink-2); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* A linked file in words: its name, its type and part, and the folder it's in */
+.link { display: inline-flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; font-family: var(--sans); }
+.link .link-name { font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+.link .link-what { color: var(--ink-2); }
+.link .link-where { color: var(--ink-2); font-family: var(--mono); font-size: 0.87em; overflow-wrap: anywhere; }
+.diff .link { font-size: var(--t-xs); }
+/* Add a note, and editing a memory's wording */
+.note-form textarea, .memory-edit textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: var(--t-md); padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); color: var(--ink); resize: vertical; }
+.note-form textarea:focus, .memory-edit textarea:focus, .part-picker input:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 20%, transparent); }
+.field-label { display: block; font-size: var(--t-sm); font-weight: 600; margin: 0 0 6px; }
+.note-form .help { margin: 0 0 8px; font-size: var(--t-xs); color: var(--ink-2); }
+.note-section { margin-top: var(--s5); }
+.count-line { margin: 4px 0 0; text-align: right; font-size: var(--t-xs); color: var(--ink-2); }
+.count-line.over { color: var(--stale); font-weight: 600; }
+.form-error { margin: var(--s3) 0 0; color: var(--stale); font-size: var(--t-sm); }
+.form-error:empty, .form-outcome:empty { display: none; }
+.form-outcome { margin: var(--s3) 0 0; padding: 10px 14px; border-radius: 6px; background: var(--surface-2); font-size: var(--t-sm); display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.found, .picked, .parts { list-style: none; margin: 0; padding: 0; }
+.found { max-height: 280px; overflow-y: auto; }
+.found > li + li, .picked > li + li { border-top: 1px solid var(--rule); }
+.found button, .parts button { width: 100%; text-align: left; border: 0; background: none; padding: 9px 14px; cursor: pointer; font: inherit; font-size: var(--t-sm); color: inherit; }
+.found button:hover, .parts button:hover { background: var(--surface-2); }
+.found-more { margin: 0; padding: 8px 14px; font-size: var(--t-xs); color: var(--ink-2); border-top: 1px solid var(--rule); }
+.picked { margin-top: var(--s2); }
+.picked > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: center; padding: 10px 14px; font-size: var(--t-sm); }
+.picked .row-actions { display: flex; gap: 12px; align-items: center; }
+.part-picker { grid-column: 1 / -1; padding: 10px 12px; background: var(--surface-2); border-radius: 6px; }
+.part-picker input { width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); font: inherit; font-size: var(--t-sm); margin-bottom: 6px; }
+.parts { max-height: 220px; overflow-y: auto; }
+.parts .line { color: var(--ink-2); font-size: var(--t-xs); margin-left: 8px; }
+.memory-edit { width: 100%; margin-top: var(--s2); padding: 12px 14px; border-radius: 6px; background: var(--surface-2); font-size: var(--t-sm); }
+.memory-edit p { margin: 0 0 10px; }
 @media (max-width: 640px) { .team-row { grid-template-columns: 9px minmax(0, 1fr); } .team-row .side { grid-column: 2; } .team-start { grid-template-columns: 1fr; } }
 .mender-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 16px 18px; }
 .mender-row p { margin: 4px 0 0; font-size: var(--t-sm); color: var(--ink-2); max-width: 62ch; }
@@ -471,7 +503,7 @@ const state = {
   projects: [], project: null, filter: "any", q: "",
   memories: [], attention: null, selected: null, detail: null,
   version: "", engineUp: true, loadingList: false, listLoaded: false,
-  view: "project", source: "local", discovered: null, discovering: false,
+  view: "project", discovered: null, discovering: false,
   scan: null, picked: new Set(), tools: null, settings: null, team: null,
 };
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -522,7 +554,6 @@ const plural = (n, one, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? 
 const STATE_WORD = { active: "active", stale: "stale", retired: "retired", superseded: "replaced" };
 // "retired" isn't an engine status: it's a stale memory someone retired on purpose (vs. its files changing)
 const shown = (m) => (m.status === "stale" && m.retired ? "retired" : m.status);
-const shortHash = (hash) => (hash && hash !== "missing" ? hash.slice(0, 7) : hash || "");
 const pip = (kind) => h("span", { class: `pip ${kind}`, "aria-hidden": "true" });
 
 function ago(ms) {
@@ -594,6 +625,12 @@ function undoDecision(m) {
 }
 
 // File paths break only after a slash, never mid-name
+// The project's page on GitHub, for a folder whose git remote is there (the server sends "owner/name", else null).
+function remoteLink(slug) {
+  const site = "github.com/" + slug;
+  return h("a", { class: "remote-link", href: "https://" + site, target: "_blank", rel: "noopener noreferrer" }, site);
+}
+
 function pathNodes(text) {
   return String(text).split("/").flatMap((part, i, all) => (i < all.length - 1 ? [part + "/", h("wbr")] : [part]));
 }
@@ -602,30 +639,42 @@ function richText(text) {
   return String(text).split(/`([^`\n]+)`/).map((part, i) => (i % 2 ? h("code", { class: "inline" }, part) : part));
 }
 
-function fingerprints(files) {
-  return files.map((f) => h("span", { class: "mono", title: f.hash ? `${f.path} at content hash ${f.hash}` : f.path },
-    pathNodes(f.path), f.hash ? h("span", { class: "muted" }, " @", shortHash(f.hash)) : null));
+// A link in a person's words (the server describes it, see ui.describe_link): the file's name, its type, the part
+// ("section “Setup”") or "whole file", and the folder it's in. Never its hash.
+const PART_WORD = { section: "section", function: "function", class: "class", setting: "setting", part: "part" };
+function partWords(f) {
+  if (!f.part) return f.kind === "Folder" ? "whole folder" : "whole file";
+  return `${PART_WORD[f.part_kind] || "part"} “${f.part}”`;
 }
+function linkLabel(f) {
+  return h("span", { class: "link" },
+    h("span", { class: "link-name" }, f.name || f.path),
+    h("span", { class: "link-what" }, f.kind || "File", h("span", { "aria-hidden": "true" }, " · "), h("span", { class: "sr-only" }, ", "), partWords(f)),
+    f.folder ? h("span", { class: "link-where" }, h("span", { class: "sr-only" }, "in folder "), pathNodes(f.folder + "/")) : null);
+}
+const linkLabels = (files) => files.map(linkLabel);
 
-// Each linked file of a stale memory: the version it was saved against, and what the file is now
+// Each linked file of a stale memory, and whether it changed since the memory was saved
 function diff(files) {
   const known = files.filter((f) => f.now !== undefined);
   if (!known.length) return null;
-  return h("div", { class: "diff", role: "table", "aria-label": "Linked files: saved version and current version" },
+  return h("div", { class: "diff", role: "table", "aria-label": "Linked files, and whether each changed" },
     known.map((f) => {
       const changed = f.now !== f.hash;
+      const word = !changed ? "unchanged" : f.now !== "missing" ? "changed" : f.part ? "part not found" : "deleted or moved";
       return h("div", { role: "row", style: "display:contents" },
-        h("span", { class: "path", role: "cell" }, pathNodes(f.path)),
-        h("span", { class: "hashes", role: "cell" },
-          h("span", { class: `was${changed ? " changed" : ""}`, title: `saved against ${f.hash}` }, shortHash(f.hash)),
-          changed ? [icon("arrow", 12), h("span", { class: "now", title: f.now === "missing" ? "deleted" : `now ${f.now}` },
-                                          f.now === "missing" ? "deleted" : shortHash(f.now))]
-                  : h("span", { class: "same" }, "unchanged")));
+        h("span", { class: "path", role: "cell" }, linkLabel(f)),
+        h("span", { class: "hashes", role: "cell" }, h("span", { class: changed ? "now" : "same" }, word)));
     }));
 }
 
+// History details mention links as the engine stores them ("a.py@<hash>"): shown without the hashes
+const plainDetails = (text) => text.replace(/@(?:c\d+-)?[0-9a-f]{7,40}\b|@missing\b|@changing\b/g, "");
+
 // Engine events -> words a person would use, and the state mark that goes with them
 function describe(event, details = "") {
+  if (details.startsWith("reworded in the dashboard"))  // from a stale one, it still waits: "...; <file> changed since this was saved"
+    return /-> stale$/.test(event) ? ["Reworded in the dashboard; still needs a decision", "stale"] : ["Reworded in the dashboard", "active"];
   const m = event.match(/^(\w+) -> (\w+)$/);
   if (m) {
     const to = m[2];
@@ -722,7 +771,7 @@ function showView(view) {
   const changed = state.view !== view;
   state.view = view;
   const swap = () => {
-    for (const v of ["project", "add", "import", "tools"]) document.getElementById(`${v}-view`).hidden = state.view !== v;
+    for (const v of ["project", "add", "import", "note", "tools"]) document.getElementById(`${v}-view`).hidden = state.view !== v;
     if (state.view !== "project") document.querySelector(".app").classList.remove("has-detail");
     document.querySelector("main").scrollTop = 0;
   };
@@ -746,7 +795,7 @@ async function openAdd(firstRun) {
     state.discovering = true;
     try { state.discovered = (await api("/api/discover")).repos; }
     catch (e) { state.discovered = []; notify(e.message); }
-    finally { state.discovering = false; renderAdd(); }
+    finally { state.discovering = false; renderRepoList(); }  // only the suggestions: the page (and focus) stays
   }
 }
 
@@ -762,7 +811,7 @@ async function addRepo(path, button) {
     }
     await loadProjects();
     renderProjects();
-    renderAdd();
+    renderRepoList();
     return project;
   } catch (e) {
     notify(e.message);
@@ -809,70 +858,57 @@ async function removeProject(p, button) {
 
 function renderAdd() {
   const view = document.getElementById("add-view");
-  const filter = state.addFilter || "";
-  const sourceTabs = h("div", { class: "tabs source-tabs", role: "group", "aria-label": "Where your repos are" },
-    [["local", "On this computer"], ["github", "GitHub"]].map(([key, label]) =>
-      h("button", { type: "button", "aria-pressed": state.source === key ? "true" : "false",
-                    onclick: () => { state.source = key; renderAdd(); } }, label)));
-
-  let body;
-  if (state.source === "github") {
-    body = h("div", { class: "panel note" },
-      h("p", {}, h("strong", {}, "GitHub is coming later. "), "Connecting GitHub will let a team share one project memory, and flag pull requests that would make memories stale before they merge."),
-      h("p", {}, "For now, add folders on this computer: repos you’ve cloned, or any other project folder. That’s where your AI tools actually work, so it’s where their memories live, and it means nothing ever leaves your machine."));
-  } else {
-    const pick = h("button", { class: "btn primary", type: "button", onclick: () => chooseFolder(pick) }, icon("folder", 14), " Choose a folder…");
-    pick.style.display = "inline-flex"; pick.style.alignItems = "center"; pick.style.gap = "6px";
-    const filterInput = h("input", { type: "search", placeholder: "Filter repos by name or folder", "aria-label": "Filter the repos found",
-                                     value: filter, autocomplete: "off", spellcheck: "false" });
-    filterInput.addEventListener("input", () => { state.addFilter = filterInput.value; renderRepoList(); });
-    const pathInput = h("input", { id: "path-input", type: "text", placeholder: "~/code/my-repo", spellcheck: "false" });
-    const addPath = h("button", { class: "btn", type: "button", onclick: async () => {
-      if (pathInput.value.trim() && await addRepo(pathInput.value.trim(), addPath)) pathInput.value = ""; } }, "Add path");
-    pathInput.addEventListener("keydown", (e) => { if (e.key === "Enter") addPath.click(); });
-    body = [
-      h("div", { class: "toolbar" }, h("div", { class: "search" }, icon("search", 15), filterInput), pick),
-      h("div", { id: "repo-list" }),
-      h("label", { class: "path-label", for: "path-input" }, "Or paste any folder’s path (a git repo or a plain folder)"),
-      h("div", { class: "path-form" }, pathInput, addPath),
-    ];
-  }
+  const pick = h("button", { class: "btn primary with-icon", type: "button", onclick: () => chooseFolder(pick) }, icon("folder", 14), "Choose a folder…");
+  const pathInput = h("input", { id: "path-input", type: "text", placeholder: "~/Documents/Budget 2027", spellcheck: "false", autocomplete: "off" });
+  const addPath = h("button", { class: "btn", type: "button", onclick: async () => {
+    if (pathInput.value.trim() && await addRepo(pathInput.value.trim(), addPath)) pathInput.value = ""; } }, "Add");
+  pathInput.addEventListener("keydown", (e) => { if (e.key === "Enter") addPath.click(); });
   put(view,
     h("div", { class: "page-head" },
-      h("h1", { tabindex: "-1" }, state.firstRun ? "Pick the projects you work in" : "Add a project"),
-      h("p", { class: "lede", style: "margin-top:6px" }, state.firstRun
-        ? "Mnemolith keeps your AI tools’ memories per project and checks them against its files. Add the git repos found below, or any folder (a git repo or not) with Choose a folder or its path. Only their location is saved, and nothing leaves this computer."
-        : "Add a project folder, a git repo or any other folder, so its memories show up here and get checked against its files. Only its location is saved, and nothing leaves this computer.")),
-    sourceTabs, body);
-  if (state.source === "local") renderRepoList();
+      h("h1", { tabindex: "-1" }, state.firstRun ? "Add your first project folder" : "Add a project folder"),
+      h("p", { class: "lede", style: "margin-top:6px" },
+        "Choose the folder you work in. Mnemolith keeps your AI tools’ memories for it and checks them against the files inside. Only the folder’s location is saved; nothing leaves this computer.")),
+    h("div", { class: "actions" }, pick),
+    h("label", { class: "path-label", for: "path-input" }, "Or paste the folder’s location"),
+    h("div", { class: "path-form" }, pathInput, addPath),
+    h("section", { id: "suggestions", "aria-labelledby": "suggestions-h" }));
+  renderRepoList();
 }
 
+// Folders found on this computer that look like projects. While they're looked for, a quiet line says so; if none
+// are found, the section is left out (choosing or pasting a folder is the way in).
 function renderRepoList() {
-  const box = document.getElementById("repo-list");
+  const box = document.getElementById("suggestions");
   if (!box) return;
   if (state.discovering || !state.discovered) {
-    put(box, h("div", { class: "panel skeleton", "aria-busy": "true", "aria-label": "Looking for git repos" },
-      h("p", { class: "note", style: "padding-bottom:0" }, "Looking for git repos in your usual code folders…"),
-      [60, 44, 52].map((w, i) => h("div", { class: "repo-row", style: i ? "border-top:1px solid var(--rule)" : "" },
-        h("span", {}, h("span", { class: "bar", style: `width:${w}%;margin-bottom:8px` }), h("span", { class: "bar", style: `width:${w + 20}%` })), h("span")))));
+    put(box, h("p", { class: "lede", style: "margin-top:var(--s5)", "aria-busy": "true" }, "Looking for folders that look like projects…"));
     return;
   }
+  if (!state.discovered.length) { put(box); return; }
+  const filter = h("input", { type: "search", placeholder: "Filter by name or location", "aria-label": "Filter the folders found",
+                              value: state.addFilter || "", autocomplete: "off", spellcheck: "false" });
+  filter.addEventListener("input", () => { state.addFilter = filter.value; renderSuggestionRows(); });
+  put(box,
+    h("h2", { class: "section", id: "suggestions-h", style: "margin-top:var(--s6)" }, "Folders that look like projects"),
+    state.discovered.length > 5 ? h("div", { class: "toolbar" }, h("div", { class: "search" }, icon("search", 15), filter)) : null,
+    h("div", { id: "suggestion-rows" }));
+  renderSuggestionRows();
+}
+
+function renderSuggestionRows() {
+  const box = document.getElementById("suggestion-rows");
+  if (!box) return;
   const f = (state.addFilter || "").toLowerCase();
-  const repos = state.discovered.filter((r) => !f || r.name.toLowerCase().includes(f) || r.path.toLowerCase().includes(f));
-  if (!state.discovered.length) {
-    put(box, h("div", { class: "panel note" }, h("p", {}, h("strong", {}, "No git repos found "),
-      "in Desktop, Documents, Projects, Developer, code, or similar folders (only git repos are looked for). Any folder works: choose one, or paste its path below.")));
-    return;
-  }
-  if (!repos.length) { put(box, h("div", { class: "panel empty" }, `No repos match “${state.addFilter}”.`)); return; }
-  put(box, h("div", { class: "panel" }, h("div", { role: "list", "aria-label": `${plural(repos.length, "repo")} found` },
-    repos.map((r) => {
+  const found = state.discovered.filter((r) => !f || r.name.toLowerCase().includes(f) || r.path.toLowerCase().includes(f));
+  if (!found.length) { put(box, h("div", { class: "panel empty" }, `No folders match “${state.addFilter}”.`)); return; }
+  put(box, h("div", { class: "panel" }, h("div", { role: "list", "aria-label": `${plural(found.length, "folder")} found` },
+    found.map((r) => {
       const add = h("button", { class: "btn", type: "button", onclick: () => addRepo(r.path, add) }, "Add");
-      return h("div", { class: "repo-row", role: "listitem" },
+      return h("div", { class: "folder-row", role: "listitem" },
         h("div", {},
           h("span", { class: "name" }, r.name),
           h("span", { class: "where mono" }, pathNodes(r.path.replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~"))),
-          r.github ? h("span", { class: "gh" }, `github.com/${r.github}`) : null),
+          r.github ? remoteLink(r.github) : null),
         r.added
           ? h("span", { class: "actions" }, h("span", { class: "added-word" }, icon("check", 13), "Added"),
               h("button", { class: "btn", type: "button", onclick: () => selectProject(r.name) }, "Open"))
@@ -964,7 +1000,7 @@ function renderEngine() {
 function renderProjects() {
   put(document.getElementById("projects"), state.projects.map((p) => {
     const total = p.counts.active + p.counts.stale + p.counts.retired + p.counts.superseded;
-    return h("li", {}, h("button", { class: "project", type: "button", "aria-current": (state.view === "project" || state.view === "import") && p.name === state.project ? "true" : "false",
+    return h("li", {}, h("button", { class: "project", type: "button", "aria-current": ["project", "import", "note"].includes(state.view) && p.name === state.project ? "true" : "false",
                                      onclick: () => selectProject(p.name), title: p.name },
       h("span", { class: "name" }, p.name),
       h("span", { class: "meta" }, plural(total, "memory", "memories"),
@@ -990,10 +1026,11 @@ function renderHead() {
   put(document.getElementById("head"), h("div", { class: "head-row" },
     h("div", {}, h("h1", {}, p.name),
       h("div", { class: "head-links" },
-        h("span", { class: "mono" }, p.repo ? pathNodes(p.repo) : "Repo location not known yet"),
-        p.github ? h("a", { href: `https://github.com/${p.github}`, target: "_blank", rel: "noopener noreferrer" }, `github.com/${p.github}`) : null,
+        h("span", { class: "mono" }, p.repo ? pathNodes(p.repo) : "Folder location not known yet"),
+        p.github ? remoteLink(p.github) : null,
         remove)),
     h("div", { class: "actions" },
+      p.repo ? h("button", { class: "btn with-icon", type: "button", onclick: () => openNote() }, icon("plus", 14), "Add a note") : null,
       p.repo ? h("button", { class: "btn with-icon", type: "button", onclick: () => openImport() }, icon("import", 14), "Import notes") : null,
       totalOf(p) ? exp : null)));
 }
@@ -1344,7 +1381,7 @@ function renderAttention() {
       h("span", {}, h("strong", {}, "Nothing to decide. "), "Every linked file still matches what its memory was based on.")));
   } else {
     put(sec, head, h("div", { class: "panel calm" }, pip("stale"),
-      h("span", {}, h("strong", {}, "Files not checked yet. "), "Use your AI tool in this repo once so the dashboard learns where it lives. After that, it checks files every time you open it.")));
+      h("span", {}, h("strong", {}, "Files not checked yet. "), "The dashboard doesn’t know where this project’s folder is. Open your AI tool in that folder once, or add the folder with Add project. After that, it checks files every time you open it.")));
   }
 }
 
@@ -1454,7 +1491,7 @@ function renderTeam() {
       h("p", { class: "by" }, h("span", { class: "mono", title: m.path }, m.name),
         m.author ? h("span", {}, `by ${m.author}`, m.created ? `, ${m.created}` : "") : null,
         stamp ? h("span", {}, stamp) : null,
-        m.files.length ? h("span", { class: "mono" }, m.files.map((f) => f.path).join(", ")) : null));
+        m.files.length ? linkLabels(m.files) : null));
     if (m.conflicted && m.sides) body.append(h("div", { class: "pair", style: "margin-top:8px" },
       h("div", {}, h("span", { class: "label" }, "Yours"), h("p", {}, richText(m.sides[0]))),
       h("div", {}, h("span", { class: "label" }, "Theirs"), h("p", {}, richText(m.sides[1])))));
@@ -1566,7 +1603,7 @@ function renderList() {
     const p = state.projects.find((x) => x.name === state.project);
     if (p && totalOf(p) === 0 && !state.q) {
       put(list, h("div", { class: "panel note" },
-        h("p", {}, h("strong", {}, "No memories yet. "), "Open your AI tool in this repo and ask it to remember something that a future session should know, for example:"),
+        h("p", {}, h("strong", {}, "No memories yet. "), "Write one with Add a note, or open your AI tool in this folder and ask it to remember something that a future session should know, for example:"),
         h("p", { class: "example" }, "“Remember that our tests need DOCKER_HOST set. It depends on docker-compose.yml.”"),
         h("p", {}, "It will show up here, and Mnemolith will flag it if docker-compose.yml changes.")));
       return;
@@ -1582,7 +1619,7 @@ function renderList() {
         h("span", { class: "id mono" }, m.id),
         h("span", {},
           h("span", { class: "text" }, richText(m.text)),
-          m.files.length || m.fixed ? h("span", { class: "files" }, fingerprints(m.files),
+          m.files.length || m.fixed ? h("span", { class: "files" }, linkLabels(m.files),
             m.fixed ? h("span", { class: "fixed-tag" }, "Fixed by Mender") : null) : null),
         h("span", { class: "side" },
           h("span", { class: `word ${shown(m)}` }, STATE_WORD[shown(m)]), h("br"),
@@ -1616,13 +1653,16 @@ function renderDetail() {
   const aside = document.getElementById("detail");
   if (!d) { put(aside); return; }
   const actions = h("div", { class: "actions" });
+  const edit = d.status === "active" || (d.status === "stale" && !d.retired)  // a retired or replaced memory isn't reworded
+    ? h("button", { class: "btn edit-trigger", type: "button", onclick: () => editForm(d, actions) }, "Edit…") : null;
   if (d.status !== "active") {
     const confirm = h("button", { class: "btn primary", type: "button",
       onclick: () => act(confirm, "/api/confirm", { id: d.id }, `${d.id} is active again.`) }, "Still true");
     actions.append(confirm);
+    if (edit) actions.append(edit);
   } else {
     if (d.can_share) actions.append(h("button", { class: "btn with-icon share-trigger", type: "button", onclick: () => shareForm(d, actions) }, icon("share", 14), "Share with team…"));
-    actions.append(h("button", { class: "btn retire-trigger", type: "button", onclick: () => retireForm(d, actions) }, "Retire…"));
+    actions.append(edit, h("button", { class: "btn retire-trigger", type: "button", onclick: () => retireForm(d, actions) }, "Retire…"));
   }
   put(aside,
     h("div", { class: "detail-head" },
@@ -1633,7 +1673,7 @@ function renderDetail() {
     h("dl", { class: "facts" },
       h("dt", {}, "Saved by"), h("dd", {}, d.source, d.session ? h("span", { class: "muted" }, ", session ", h("span", { class: "mono" }, d.session)) : null),
       h("dt", {}, "Saved"), h("dd", {}, exact(d.created_at)),
-      h("dt", {}, "Linked files"), h("dd", {}, d.files.length ? h("span", { class: "files" }, fingerprints(d.files)) : h("span", { class: "muted" }, "None"))),
+      h("dt", {}, "Linked files"), h("dd", {}, d.files.length ? h("span", { class: "files" }, linkLabels(d.files)) : h("span", { class: "muted" }, "None"))),
     d.fix ? fixPanel(d) : null,
     actions,
     h("h3", {}, "History"),
@@ -1642,8 +1682,199 @@ function renderDetail() {
       return h("li", {}, pip(kind),
         h("div", {},
           h("span", { class: "what" }, what), h("span", { class: "when" }, time(e.at)),
-          e.details ? h("p", { class: "details" }, pathNodes(e.details.replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/g, "$1"))) : null));
+          e.details ? h("p", { class: "details" }, pathNodes(plainDetails(e.details))) : null));
     })));
+}
+
+// Rewording one of your own memories. It's saved as a new memory that replaces this one (the id changes, and the
+// history links the two), linked to the same files as they were saved, so a file change isn't hidden by it.
+function editForm(d, container) {
+  if (container.querySelector(".memory-edit")) return;
+  const trigger = container.querySelector(".edit-trigger");
+  const box = h("textarea", { rows: "4", id: "edit-text", "aria-label": `New wording for ${d.id}`, "aria-describedby": "edit-help edit-count" });
+  box.value = d.text;
+  const count = h("p", { class: "count-line", id: "edit-count" });
+  const error = h("p", { class: "form-error", role: "alert" });
+  const sync = () => { if (sizeLine(count, box.value)) clearTooLong(error); };
+  box.addEventListener("input", sync);
+  const save = h("button", { class: "btn primary", type: "button", onclick: async () => {
+    error.textContent = "";
+    if (!box.value.trim()) { error.textContent = "The wording is empty. To stop using a memory, retire it."; box.focus(); return; }
+    save.disabled = true;
+    try {
+      const r = await api("/api/memory/edit", { id: d.id, text: box.value });
+      notify(r.note ? r.note : r.status === "stale" ? `${r.message} It still needs a decision: a file it depends on changed.` : r.message);
+      await refreshAll();
+      await openMemory(r.id);
+    } catch (e) { error.textContent = e.message; save.disabled = false; }
+  } }, "Save");
+  const cancel = h("button", { class: "btn", type: "button", onclick: () => { form.remove(); trigger.hidden = false; trigger.focus(); } }, "Cancel");
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save.click();
+  });
+  const form = h("div", { class: "memory-edit", role: "group", "aria-label": `Edit ${d.id}` },
+    h("p", { id: "edit-help" }, d.status === "stale"
+      ? "A file this memory depends on changed, so it still waits for a decision after you save. The new wording gets a new id."
+      : "Your AI tools see the new wording from their next search. It gets a new id; the history links the two."),
+    box, count, error, h("div", { class: "actions", style: "margin-top:10px" }, save, cancel));
+  form.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); cancel.click(); } });
+  trigger.hidden = true;
+  container.append(form);
+  sync();
+  box.focus();
+}
+
+// "112 / 2,000 characters", counted as the server counts (runs of spaces and line breaks as one)
+const MAX_NOTE = 2000;
+function sizeLine(el, text) {
+  const size = text.split(/\s+/).filter(Boolean).join(" ").length;
+  el.textContent = `${size.toLocaleString()} / ${MAX_NOTE.toLocaleString()} characters` + (size > MAX_NOTE ? ", too long for one memory" : "");
+  el.classList.toggle("over", size > MAX_NOTE);
+  return size <= MAX_NOTE;
+}
+
+// The server's "too long for one memory" error goes away once the text fits again.
+function clearTooLong(error) {
+  if (error.textContent.includes("too long for one memory")) error.textContent = "";
+}
+
+// ---------- add a note ----------
+// A page like Import notes: write what your AI tools should remember, link it to files (or one part of a text file)
+// in this project's folder, and save. It's saved into this project; the new memory then opens.
+async function openNote() {
+  state.note = { project: state.project, text: "", links: [] };
+  const shown = showView("note");
+  renderNote();
+  shown.then(() => document.getElementById("note-text")?.focus());
+}
+
+const linkOf = (l) => (l.part ? `${l.path}#${l.part}` : l.path);
+
+function renderNote() {
+  const view = document.getElementById("note-view");
+  const n = state.note;
+  const back = h("button", { class: "linkish back", type: "button", onclick: () => showView("project") }, icon("arrow", 12), n.project);
+  const text = h("textarea", { id: "note-text", rows: "4", "aria-describedby": "note-count" });
+  text.value = n.text;
+  const count = h("p", { class: "count-line", id: "note-count" });
+  text.addEventListener("input", () => { n.text = text.value; sizeLine(count, text.value); });
+  sizeLine(count, n.text);
+
+  const status = h("p", { class: "sr-only", role: "status" });
+  const found = h("ul", { class: "found", id: "note-found", "aria-label": "Files in this folder" });
+  const more = h("p", { class: "found-more", hidden: true }, "Only the first files are shown. Type more of the name to find others.");
+  const foundBox = h("div", { class: "panel", hidden: true, style: "margin-top:6px" }, found, more);
+  const search = h("input", { type: "search", id: "note-file-search", placeholder: "Search files in this folder…", autocomplete: "off",
+                              spellcheck: "false", "aria-controls": "note-found", "aria-describedby": "note-files-help" });
+  const picked = h("ul", { class: "picked panel", "aria-label": "Linked files", hidden: true });
+  let request = 0, timer;
+  const lookUp = async () => {
+    const mine = ++request;
+    try {
+      const r = await api(`/api/files?project=${encodeURIComponent(n.project)}&q=${encodeURIComponent(search.value.trim())}`);
+      if (mine !== request) return;
+      foundBox.hidden = false; more.hidden = !r.more;
+      put(found, r.files.length ? r.files.map((f) => h("li", {}, h("button", { type: "button", onclick: () => {
+        if (!n.links.some((l) => l.path === f.path && !l.part)) n.links.push({ ...f, part: "", part_kind: "" });
+        renderPicked(); status.textContent = `Linked ${f.name}.`;
+      } }, linkLabel(f)))) : h("li", { class: "found-more" }, search.value.trim() ? `No files match “${search.value.trim()}”.` : "This folder has no files to link."));
+    } catch (e) { status.textContent = ""; error.textContent = e.message; }
+  };
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(lookUp, 200); });
+  search.addEventListener("focus", () => { if (foundBox.hidden) lookUp(); });
+  search.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || foundBox.hidden) return;
+    e.preventDefault(); e.stopPropagation();  // a search field would clear itself, and that reopened the list
+    clearTimeout(timer); request++;
+    foundBox.hidden = true;
+  });
+
+  const renderPicked = (focusIndex) => {
+    picked.hidden = !n.links.length;
+    put(picked, n.links.map((l, i) => {
+      const remove = h("button", { class: "btn icon-only", type: "button", "aria-label": `Remove ${l.name}${l.part ? `, ${partWords(l)}` : ""}`,
+        onclick: () => { n.links.splice(i, 1); renderPicked(Math.min(i, n.links.length - 1)); status.textContent = `Removed ${l.name}.`; } }, icon("close", 12));
+      const partButton = !l.text ? null : l.part
+        ? h("button", { class: "linkish", type: "button", onclick: () => { l.part = ""; l.part_kind = ""; renderPicked(i); status.textContent = `${l.name}: whole file.`; } }, "Link the whole file instead")
+        : h("button", { class: "linkish", type: "button", "aria-expanded": "false", onclick: (e) => partPicker(l, i, item, e.currentTarget) }, "Link only one part…");
+      const item = h("li", {}, linkLabel(l), h("span", { class: "row-actions" }, partButton, remove));
+      return item;
+    }));
+    if (focusIndex !== undefined && focusIndex >= 0) picked.children[focusIndex]?.querySelector("button")?.focus();
+    else if (focusIndex !== undefined) search.focus();
+  };
+
+  // The parts of one text file (headings, functions, classes, settings), with a filter; picking one links only it
+  const partPicker = async (l, i, item, button) => {
+    const open = item.querySelector(".part-picker");
+    if (open) { open.remove(); button.setAttribute("aria-expanded", "false"); return; }
+    button.setAttribute("aria-expanded", "true");
+    const box = h("div", { class: "part-picker", role: "group", "aria-label": `Parts of ${l.name}` }, h("p", { class: "help", style: "margin:0" }, "Loading its parts…"));
+    item.append(box);
+    let r;
+    try { r = await api(`/api/parts?project=${encodeURIComponent(n.project)}&path=${encodeURIComponent(l.path)}`); }
+    catch (e) { put(box, h("p", { class: "form-error", style: "margin:0" }, e.message)); return; }
+    if (!r.parts.length) { put(box, h("p", { class: "help", style: "margin:0" }, r.message || `${l.name} has no parts to link on their own. It’s linked as a whole file.`)); return; }
+    const filter = h("input", { type: "search", id: `parts-filter-${i}`, placeholder: `Filter the ${plural(r.parts.length, "part")}`, "aria-label": `Filter the parts of ${l.name}`,
+                                autocomplete: "off", spellcheck: "false", "aria-controls": `parts-${i}` });
+    const list = h("ul", { class: "parts", id: `parts-${i}`, "aria-label": `Parts of ${l.name}` });
+    const show = () => {
+      const q = filter.value.trim().toLowerCase();
+      const hits = r.parts.filter((p) => !q || p.name.toLowerCase().includes(q));
+      put(list, hits.length ? hits.map((p) => h("li", {}, h("button", { type: "button", onclick: () => {
+        l.part = p.name; l.part_kind = p.kind; renderPicked(i); status.textContent = `${l.name}: ${partWords(l)}.`;
+      } }, `${PART_WORD[p.kind] || "part"} “${p.name}”`, h("span", { class: "line" }, `line ${p.line}`)))) : h("li", { class: "help", style: "padding:6px 4px" }, `No parts match “${filter.value.trim()}”.`));
+    };
+    filter.addEventListener("input", show);
+    filter.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); box.remove(); button.setAttribute("aria-expanded", "false"); button.focus(); } });
+    put(box, filter, list);
+    show();
+    filter.focus();
+  };
+
+  const error = h("p", { class: "form-error", role: "alert" });
+  const outcome = h("div", { class: "form-outcome", role: "status" });
+  text.addEventListener("input", () => { if (sizeLine(count, text.value)) clearTooLong(error); });
+  const save = h("button", { class: "btn primary", type: "button", onclick: async () => {
+    error.textContent = ""; put(outcome);
+    if (!n.text.trim()) { error.textContent = "Write the note first."; text.focus(); return; }
+    save.disabled = true;
+    try {
+      const r = await api("/api/note", { project: n.project, text: n.text, files: n.links.map(linkOf) });
+      if (r.outcome === "duplicate") {
+        put(outcome, h("span", {}, r.message), h("button", { class: "btn", type: "button", onclick: () => openSaved(r.id) }, `Open ${r.id}`));
+        save.disabled = false;
+        return;
+      }
+      const close = r.related || (r.close && r.close[0]);
+      notify(close && !r.related ? `${r.message.replace(/ Possible duplicate of \S+\.$/, "")} It may say the same as ${close.id}: “${close.text}”` : r.message,
+             close ? { label: `Open ${close.id}`, run: () => openMemory(close.id) } : null);
+      await openSaved(r.id);
+    } catch (e) { error.textContent = e.message; save.disabled = false; }
+  } }, "Save note");
+  const cancel = h("button", { class: "btn", type: "button", onclick: () => showView("project") }, "Cancel");
+
+  put(view,
+    h("div", { class: "page-head" }, back,
+      h("h1", { tabindex: "-1" }, `Add a note to ${n.project}`),
+      h("p", { class: "lede", style: "margin-top:6px" }, "Your AI tools see it from their next search, in every tool you’ve connected.")),
+    h("div", { class: "note-form" },
+      h("label", { class: "field-label", for: "note-text" }, "What should your AI tools remember?"),
+      text, count,
+      h("div", { class: "note-section" },
+        h("label", { class: "field-label", for: "note-file-search" }, "Linked files (optional)"),
+        h("p", { class: "help", id: "note-files-help" }, "The note is flagged when one of them changes. For a text file you can link only one part, like a section or a function, so other edits to the file don’t flag it."),
+        h("div", { class: "search" }, icon("search", 15), search),
+        foundBox, picked),
+      status, error, outcome,
+      h("div", { class: "import-bar" }, h("span", { class: "count" }), cancel, save)));
+  renderPicked();
+}
+
+async function openSaved(id) {
+  await showView("project");
+  await refreshAll();
+  await openMemory(id);
 }
 
 function renderShell() {
@@ -1672,6 +1903,7 @@ function renderShell() {
       h("div", { class: "engine", id: "engine", role: "status" })),
     h("main", {}, h("div", { class: "page", id: "add-view", hidden: true }),
       h("div", { class: "page", id: "import-view", hidden: true }),
+      h("div", { class: "page", id: "note-view", hidden: true }),
       h("div", { class: "page", id: "tools-view", hidden: true }),
       h("div", { class: "page", id: "project-view" },
       h("div", { class: "page-head", id: "head" }),
@@ -1707,7 +1939,7 @@ let lastRefresh = 0;
 function refreshInBackground() {
   if (!TOKEN || state.view !== "project" || !state.project || document.hidden) return;
   if (Date.now() - lastRefresh < 5000) return;
-  if (document.querySelector(".retire-form, .draft-edit, .share-form") || typing(document.activeElement)) return;
+  if (document.querySelector(".retire-form, .draft-edit, .share-form, .memory-edit") || typing(document.activeElement)) return;
   lastRefresh = Date.now();
   refreshAll().catch(() => {});
 }

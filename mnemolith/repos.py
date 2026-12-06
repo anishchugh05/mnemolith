@@ -44,8 +44,21 @@ def github_remote(path: Path) -> Optional[str]:
         out = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=path, capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
-    m = re.search(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", out.stdout.strip())
-    return f"{m.group(1)}/{m.group(2)}" if m else None
+    return github_slug(out.stdout.strip())
+
+
+# The host must be github.com itself: https://[user@]github.com/o/n, ssh://git@github.com[:port]/o/n or
+# git@github.com:o/n. Not evil.com/github.com/o/n, not evilgithub.com/o/n.
+_GITHUB = re.compile(r"^(?:https?://(?:[^@/\s]+@)?github\.com(?::\d+)?/|ssh://git@github\.com(?::\d+)?/|git@github\.com:)"
+                     r"([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
+
+
+def github_slug(url: str) -> Optional[str]:
+    """"owner/name" for a remote URL on github.com, else None."""
+    m = _GITHUB.match(url)
+    if not m or any(part.strip(".") == "" for part in m.groups()):  # no "." or ".." as an owner or a name
+        return None
+    return f"{m.group(1)}/{m.group(2)}"
 
 
 def discover() -> List[dict]:
@@ -89,15 +102,15 @@ def add(path: str) -> dict:
     """Adds a project by folder (for a git repo, any folder inside it works). Returns {name, path, github}."""
     folder = Path(path).expanduser()
     if not folder.is_dir():
-        raise RepoError(f"{path} isn't a folder.")
+        raise RepoError(f"There's no folder at {path}.")
     # A git repo is added by its top folder (so memories match from any subfolder). A plain folder works too:
     # file fingerprints don't need git, and the AI tools treat a non-git folder as a project named after it.
     top = git_top(folder) or folder.resolve()
     name = top.name
     existing = server.db().get(server.REPO_KEY + name)
     if existing and Path(existing).resolve() != top.resolve() and Path(existing).is_dir():
-        raise RepoError(f"A different repo with the same folder name, {name}, is already added ({existing}). "
-                        f"Projects are named after their folder, so rename one of the folders to keep both.")
+        raise RepoError(f"Another folder with the same name, {name}, is already added ({existing}). "
+                        f"Projects are named after their folder, so rename one of them to keep both.")
     server.db().set(server.REPO_KEY + name, str(top))
     server.db().set(HIDDEN_KEY + name, "")  # adding a removed project back shows it again
     server.db().set(server.AUTO_KEY + name, "")  # added on purpose: its subfolders now belong to it
@@ -133,7 +146,7 @@ def pick_folder() -> Optional[str]:
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     except FileNotFoundError:
-        raise RepoError("This computer has no folder picker available. Paste the folder's path instead.")
+        raise RepoError("This computer can't open a folder chooser here. Paste the folder's location instead.")
     except subprocess.TimeoutExpired:
         return None
     if out.returncode != 0:  # cancelled
