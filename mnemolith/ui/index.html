@@ -564,6 +564,7 @@ async function api(path, body) {
 
 let noticeTimer;
 // A short message at the bottom (role="status"). With an action (Undo), it stays 8 seconds and takes clicks.
+// A long one stays longer, 60 ms a character (up to 30 seconds), so it can be read to the end.
 function notify(text, action) {
   const n = document.getElementById("notice");
   const hide = () => { n.classList.remove("show", "actionable"); };
@@ -573,7 +574,7 @@ function notify(text, action) {
   n.classList.toggle("actionable", !!action);
   n.classList.add("show");
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(hide, action ? 8000 : 3200);
+  noticeTimer = setTimeout(hide, Math.max(action ? 8000 : 3200, Math.min(60 * String(text).length, 30000)));
 }
 
 // "a.py@<hash>,b.yml@<hash>": how the engine stores a memory's links, to put them back on undo
@@ -937,7 +938,7 @@ function retireForm(memory, container, item) {
                            placeholder: "Why did it change? (optional)", maxlength: "300" });
   const go = h("button", { class: "btn primary", type: "button",
     onclick: () => act(go, "/api/retire", { id: memory.id, reason: why.value, replacement: now.value },
-      (r) => r.new_id ? `${memory.id} replaced by ${r.new_id}. Your AI tools will use the new fact.` : `${memory.id} retired.`,
+      (r) => (r.new_id ? `${memory.id} replaced by ${r.new_id}. Your AI tools will use the new fact.` : `${memory.id} retired.`) + (r.note ? ` ${r.note}` : ""),
       item, false, undoDecision(memory)) }, "Retire");
   now.addEventListener("input", () => { go.textContent = now.value.trim() ? "Save and retire old" : "Retire"; });
   const cancel = h("button", { class: "btn", type: "button", onclick: () => { form.remove(); trigger.hidden = false; trigger.focus(); } }, "Cancel");

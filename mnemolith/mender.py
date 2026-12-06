@@ -442,10 +442,11 @@ def _part_versions(root: Path, link: str, old_body: str, new_body: str, path: st
     that part in each version. The third value is evidence naming the part when it's missing from one of them
     (then nothing is compared). `path` is where the file is now."""
     from . import team
-    name = team.split_link(root, link)[1]
+    linked, name = team.split_link(root, link)
     if not name:
         return old_body, new_body, None
-    old_part, new_part = team.section_text(old_body, name), team.section_text(new_body, name)
+    md = team.is_markdown(linked)
+    old_part, new_part = team.section_text(old_body, name, md), team.section_text(new_body, name, md)
     if old_part is None:
         return None, None, {"kind": "file", "label": f"`{name}` wasn't in the saved version of {path}", "detail": ""}
     if new_part is None:
@@ -1037,7 +1038,7 @@ def team_old_blob(root: Path, link: str, saved: str) -> Optional[str]:
         if len(data) > MAX_FILE_BYTES:
             continue
         if name:
-            match = team._section_print(data.decode("utf-8", errors="replace"), name) == saved
+            match = team._section_print(data.decode("utf-8", errors="replace"), name, team.is_markdown(path)) == saved
         else:
             match = hashlib.sha1(data.replace(b"\r\n", b"\n")).hexdigest()[:12] == saved
         if match:

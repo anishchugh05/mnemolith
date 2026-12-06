@@ -655,7 +655,7 @@ def cmd_promote(args) -> int:
         return 1
     print(f"Shared as {mem.name}: {mem.path.relative_to(root).as_posix()}\n"
           f"It moved out of your own memories, and {team.INDEX} was updated. Commit both when you're ready:\n"
-          f"your team gets it when they pull.")
+          f"your team gets it when they pull." + (f"\n{mem.note}" if mem.note else ""))
     return 0
 
 

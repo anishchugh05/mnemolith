@@ -488,7 +488,7 @@ def api_team_share(_q, body) -> dict:
         team.set_warning(False)
     return {"ok": True, "id": mem.id, "path": mem.path.relative_to(repo).as_posix(),
             "message": f"Shared with your team as {mem.name}. Commit {mem.path.relative_to(repo).as_posix()} and "
-                       f"{team.INDEX} when you're ready."}
+                       f"{team.INDEX} when you're ready." + (f" {mem.note}" if mem.note else "")}
 
 
 def _team_change(body, change, done: str) -> dict:
@@ -615,6 +615,9 @@ def api_retire(_q, body) -> dict:
     old = _pairs(got)
     paths = [f["path"] for f in _files(old["files"])]
     repo = repo_for(old["project"])
+    # a part link with "#" in its name, saved before those were refused, points at nothing: left out, and said
+    dropped = [p for p in paths if repo and server.hash_in_part(p, repo, proven=True)]
+    paths = [p for p in paths if p not in dropped]
     try:
         linked = server.link_files(paths, repo) if paths and repo else ""
     except server.FileBusy as e:
@@ -622,7 +625,7 @@ def api_retire(_q, body) -> dict:
     new_id, _outcome, _related = server.add_memory(old["project"], replacement, linked, source="dashboard")
     why = f'replaced by {new_id}: "{replacement}"' + (f". Why: {reason}" if reason else "")
     server.run("MEM.STATUS", memory_id, "superseded", "REASON", why)
-    return {"ok": True, "new_id": new_id}
+    return {"ok": True, "new_id": new_id, **({"note": server.left_out(dropped)} if dropped else {})}
 
 
 def api_resolve(_q, body) -> dict:
