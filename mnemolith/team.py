@@ -132,7 +132,7 @@ def _unquote(value: str) -> str:
     return value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'" else value
 
 
-FINGERPRINT = re.compile(r"^[0-9a-f]{12}$")
+FINGERPRINT = re.compile(r"^(?:c[0-9]+-)?[0-9a-f]{12}$")  # a document's content fingerprint has a marker (_file_print)
 
 
 def _file_entry(item: str) -> Tuple[str, str]:
@@ -525,9 +525,24 @@ def _section_print(text: str, name: str, markdown: bool = False) -> str:
     return "missing" if part is None else hashlib.sha1(part.encode("utf-8")).hexdigest()[:12]
 
 
-def _now(root: Path, link: str) -> str:
+def _file_print(path: Path, stop=None, like: Optional[str] = None) -> str:
+    """A whole linked file's fingerprint: for a .docx or .xlsx, the hash of what it says (dochash) as "c1-" + 12
+    hex, the length of the other fingerprints, so saving it again unchanged keeps it; otherwise `fingerprint`.
+    `like` is the saved fingerprint this one will be compared with: if that's a byte fingerprint (no marker,
+    recorded before content fingerprints), this is one too. Team memory files are never rewritten for that: a
+    link gets the content fingerprint when the memory is next shared, confirmed or edited (_relink)."""
+    from . import dochash
+    if dochash.wanted(path, like):
+        found = dochash.digest(path, stop)
+        if found:
+            return dochash.MARK + found[:12]
+    return fingerprint(path, stop)
+
+
+def _now(root: Path, link: str, like: Optional[str] = None) -> str:
     """The fingerprint of a linked file, folder or part of a file as it is now; "missing" if it's gone (or, for
-    a folder, empty or too big to follow). A folder's fingerprint covers the names and contents of its files."""
+    a folder, empty or too big to follow). A folder's fingerprint covers the names and contents of its files, by
+    their bytes. `like`: the saved fingerprint it will be compared with (see _file_print)."""
     try:
         path, name = split_link(root, link)
         target = root / path
@@ -536,7 +551,7 @@ def _now(root: Path, link: str) -> str:
                 return "missing"
             return _section_print(target.read_bytes().decode("utf-8", errors="replace"), name, is_markdown(path))
         if target.is_file():
-            return fingerprint(target)
+            return _file_print(target, like=like)
         if not target.is_dir():
             return "missing"
         names = _folder_files(root, path)
@@ -699,7 +714,8 @@ def moved_to(root: Path, link: str, saved: str = "", same=None) -> Optional[str]
     """Where a linked file went, if it was renamed or moved: the link to use now, or None. A file with the same
     contents somewhere else is a sure match (for a part link: a file with the same part, unchanged); otherwise
     the only file with the same name is taken to be it.
-    `same` hashes a file the way `saved` was made: the team fingerprint, or server.blob_hash for a personal link.
+    `same` hashes a file the way `saved` was made: by default the team fingerprint of the kind `saved` is
+    (_file_print), or for a personal link server.file_hash.
     A part search is cached per (root, link, saved): a hit is reused while that file still has the part, a miss
     while the candidate files are unchanged (names, sizes and mtimes; nothing is read).
     Searches inside one search_pass share its SearchBudget; a search on its own gets a fresh one."""
@@ -719,7 +735,8 @@ def moved_to(root: Path, link: str, saved: str = "", same=None) -> Optional[str]
     found = None
     pool = same_name + [f for f in files if Path(f).suffix == Path(path).suffix and f not in same_name]
     if saved and not name:
-        found = same_contents(root, pool, saved, same or fingerprint, budget)
+        found = same_contents(root, pool, saved, same or (lambda p, stop=None: _file_print(p, stop, like=saved)),
+                              budget)
     elif part_search:
         seen = _candidates_seen(root, files, pool)
         if not (cached and cached == ("miss", seen)):
@@ -757,7 +774,7 @@ def _changed(mem: Memory, root: Path) -> List[str]:
     for link, saved in mem.files:
         if not saved:
             continue
-        now = _now(root, link)
+        now = _now(root, link, like=saved)  # a byte fingerprint is compared by bytes until it's next confirmed
         if now == saved:
             continue
         what = describe(link, root)

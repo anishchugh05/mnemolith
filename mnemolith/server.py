@@ -459,17 +459,17 @@ _hashes = {}
 _hashes_lock = threading.Lock()
 
 
-def stat_cached(kind: str, path: Path, compute) -> str:
-    """compute(), reused while the file's (size, mtime, ctime, inode) stay the same. Small or just-changed files
-    are always hashed afresh. On Linux and macOS any write changes ctime, so a result never differs from
-    compute()'s; on Windows nothing is cached (see above)."""
+def stat_cached(kind: str, path: Path, compute, min_size: int = CACHE_MIN_SIZE) -> str:
+    """compute(), reused while the file's (size, mtime, ctime, inode) stay the same. Files under `min_size` or
+    just changed are always hashed afresh. On Linux and macOS any write changes ctime, so a result never differs
+    from compute()'s; on Windows nothing is cached (see above)."""
     if os.name == "nt":
         return compute()
     try:
         st = path.stat()
     except OSError:
         return compute()  # raises the same error compute would
-    if st.st_size < CACHE_MIN_SIZE or time.time() - max(st.st_mtime, st.st_ctime) < CACHE_SETTLE_SECONDS:
+    if st.st_size < min_size or time.time() - max(st.st_mtime, st.st_ctime) < CACHE_SETTLE_SECONDS:
         return compute()
     key = (kind, str(path.resolve()))
     stamp = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
@@ -494,9 +494,26 @@ class FileBusy(ValueError):
     that isn't the file's. The message says so and asks to try again."""
 
 
-def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool = False) -> dict:
-    """link -> hash of what it points at now, or "missing". A whole file gets its git blob hash; a part of a file
-    ("a.py#product", see team.split_link) gets the same 12-hex hash of that part that team memories use.
+def file_hash(path: Path, stop=None, like: Optional[str] = None) -> str:
+    """A whole file's hash for a personal link: its git blob hash, or for a .docx or .xlsx the hash of what it says
+    (dochash, "c1-" + 40 hex), so saving it again unchanged keeps the hash. `like` is the saved hash this one will be
+    compared with: if that's a byte hash (no marker: saved before content hashes, or for a document that couldn't
+    be read), this is the blob hash too. A document that can't be read as one gets its blob hash. `stop` as for
+    blob_hash."""
+    from . import dochash
+    if dochash.wanted(path, like):
+        found = dochash.digest(path, stop)
+        if found:
+            return dochash.MARK + found
+    return blob_hash(path, stop)
+
+
+def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool = False,
+                   like: Optional[dict] = None) -> dict:
+    """link -> hash of what it points at now, or "missing". A whole file gets file_hash (its git blob hash, or a
+    document's content hash); a part of a file ("a.py#product", see team.split_link) gets the same 12-hex hash of
+    that part that team memories use. `like` (link -> saved hash) makes each whole file's hash the kind its saved
+    one is (file_hash), for callers that compare with it.
     A file that kept changing while it was read (FileChanging) is "missing", like any file that can't be read,
     unless the caller asks for `changing`: then it's CHANGING. Only callers that handle it ask (check_staleness,
     link_files, confirm, Mender's rules)."""
@@ -509,7 +526,7 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
             if not (root / path).is_file():
                 result[p] = "missing"
             else:
-                result[p] = team._now(root, p) if name else blob_hash(root / path)
+                result[p] = team._now(root, p) if name else file_hash(root / path, like=(like or {}).get(p))
         except OSError as e:
             result[p] = CHANGING if changing and isinstance(e, FileChanging) else "missing"
     return result
@@ -601,10 +618,11 @@ def _split(entry: str) -> tuple:
 
 
 def moved_to(link: str, saved: str, root: Path) -> Optional[str]:
-    """Where a linked file went, if it was renamed or moved (team.moved_to, which personal links share; their
-    saved whole-file hash is a git blob, so that's what "same contents" compares)."""
+    """Where a linked file went, if it was renamed or moved (team.moved_to, which personal links share). "Same
+    contents" compares the kind of hash that was saved: a git blob, or a document's content hash (file_hash), so a
+    document that was moved and saved again unchanged is still found."""
     from . import team
-    return team.moved_to(root, link, saved, same=blob_hash)
+    return team.moved_to(root, link, saved, same=lambda p, stop=None: file_hash(p, stop, like=saved))
 
 
 def what_happened(link: str, saved: str, now: str, root: Path) -> str:
@@ -636,25 +654,82 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
     project = project or project_name()
     root = root or repo_root()
     newly_stale = []
-    linked = []  # (id, text, [(link, saved hash)])
+    linked = []  # (id, text, [(link, saved hash)], the files as stored)
     for mid, _status, files, text in run("MEM.LIST", project):
         entries = [f.rsplit("@", 1) for f in files.split(",") if "@" in f]
         if entries:
-            linked.append((mid, text, entries))
+            linked.append((mid, text, entries, files))
     if not linked:
         return newly_stale
-    current = content_hashes(sorted({link for _, _, entries in linked for link, _ in entries}), root, changing=True)
+    current = content_hashes(sorted({link for _, _, entries, _ in linked for link, _ in entries}), root, changing=True)
+    by_bytes = {}  # link -> blob hash, for documents whose saved hash is a byte hash (see _same_bytes)
     from . import team
     with team.search_pass():  # one time and size budget for every moved file this check looks for
-        for mid, text, entries in linked:
+        for mid, text, entries, files in linked:
             # A file being written as it was read (CHANGING) keeps its saved hash for this check: the next one
             # decides. Flagging it now could call a memory outdated over a half-written file.
-            changed = [(link, saved) for link, saved in entries if current.get(link) not in (saved, CHANGING)]
+            changed, upgrade = [], {}
+            for link, saved in entries:
+                now = current.get(link)
+                if now in (saved, CHANGING):
+                    continue
+                same = _same_bytes(link, saved, now, root, by_bytes)
+                if same == CHANGING:
+                    continue
+                if same:
+                    upgrade[link] = now
+                    continue
+                changed.append((link, saved))
             if changed:
                 what = ", ".join(what_happened(link, saved, current.get(link), root) for link, saved in changed)
                 run("MEM.STATUS", mid, "stale", "REASON", f"{what} {FILE_CHANGE}")
                 newly_stale.append(f"[{mid}] \"{_shown(text)}\" is now marked outdated: {what}.")
+            elif upgrade:
+                _hash_by_content(mid, files, upgrade)
     return newly_stale
+
+
+def _same_bytes(link: str, saved: str, now: str, root: Path, by_bytes: dict):
+    """For a .docx or .xlsx whose saved hash is a byte hash (saved before content hashes) and whose content hash
+    `now` could be computed: whether its bytes are still the saved ones (True or False), or CHANGING. Anything
+    else: None, compared as before. `by_bytes` keeps the blob hashes of one check."""
+    from . import dochash
+    if not (now and dochash.marked(now) and saved and not dochash.marked(saved) and saved != "missing"):
+        return None
+    if link not in by_bytes:
+        try:
+            by_bytes[link] = blob_hash(root / link)
+        except FileChanging:
+            by_bytes[link] = CHANGING
+        except OSError:
+            by_bytes[link] = "missing"
+    return CHANGING if by_bytes[link] == CHANGING else by_bytes[link] == saved
+
+
+def _hash_by_content(memory_id: str, files: str, upgrade: dict) -> None:
+    """Re-saves the byte-hashed links in `upgrade` (link -> content hash) of a memory that isn't going stale, with
+    their content hash, so saving those documents again unchanged no longer flags it. Every other link stays
+    exactly as stored. Logged in the memory's history. If it fails, nothing changes: the next check tries again,
+    and until then the link is still compared by bytes. The links are read again just before the write, and if
+    another tool changed them during the check, the upgrade is skipped (MEM.FILES replaces them all); the next
+    check decides. What's left is the moment between that read and the write."""
+    try:
+        got = run("MEM.GET", memory_id)
+        if got is None or dict(zip(got[0::2], got[1::2])).get("files") != files:
+            return
+    except Exception:
+        return
+    entries = []
+    for f in files.split(","):
+        link, at, saved = f.rpartition("@")
+        entries.append(f"{link}@{upgrade[link]}" if at and link in upgrade else f)
+    names = list(upgrade)
+    what = (f"{names[0]} is now hashed by its content" if len(names) == 1 else
+            f"{', '.join(names[:-1])} and {names[-1]} are now hashed by their content")
+    try:
+        run("MEM.FILES", memory_id, ",".join(entries), "REASON", f"{what}; unchanged")
+    except Exception:
+        pass
 
 
 class LinkGone(ValueError):
