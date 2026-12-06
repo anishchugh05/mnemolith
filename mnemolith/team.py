@@ -520,6 +520,103 @@ def section_text(text: str, name: str, markdown: bool = False) -> Optional[str]:
     return None
 
 
+# Listing a text file's parts, for a person to pick one to link (the dashboard's Add a note). Every part listed is
+# one section_text finds by that name, starting at the line it was listed from, so linking it links that part.
+MAX_PARTS = 300
+_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_LEAD_AT = re.compile(r"^(\s*)" + _LEAD)
+_SETTING = re.compile(r"^(\s*)[\"']?([A-Za-z_][\w.-]*)[\"']?\s*(?::|=|\+=)")
+_C_STYLE = re.compile(r"^\s*[\w<>\[\],*&:]+[\s*&]+([A-Za-z_]\w*)\s*\(")
+_CLASSY = {"class", "struct", "interface", "enum", "trait", "type", "object", "module", "namespace", "impl"}
+_FUNCY = {"def", "function", "func", "fn", "fun", "macro_rules!"}
+_BINDING = {"const", "let", "var", "val"}
+_FIELD = re.compile(r"[^(=]*?\b([A-Za-z_]\w*)\s*(?:=(?!=)|;)")  # the name a field or constant is given
+_NOT_SETTINGS = {"try", "else", "finally", "except", "do", "case", "default", "with", "match", "loop", "begin", "end"}
+
+
+def part_kind(first_line: str) -> str:
+    """What kind of part starts at this line: "section" (a Markdown heading), "class", "function", "setting", or
+    "part" when the line doesn't say."""
+    if _HEADING.match(first_line):
+        return "section"
+    lead = _LEAD_AT.match(first_line)
+    if lead:
+        words, rest = set(lead.group(0).split()), first_line[lead.end():]
+        if words & _CLASSY:
+            return "class"
+        if words & _FUNCY or re.search(r"=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|\w+\s*=>)", rest):
+            return "function"  # `const total = (items) => ...` too
+        if _FIELD.match(rest) or words & _BINDING and "(" not in rest:
+            return "setting"
+        return "function" if "(" in rest else "part"
+    if _SETTING.match(first_line):
+        return "setting"
+    if _C_STYLE.match(first_line) and first_line.rstrip().endswith(("{", ")")):
+        return "function"
+    return "part"
+
+
+def _candidates(line: str, setting_indent: Optional[int]) -> List[str]:
+    """Names a part starting at this line of code could be linked by."""
+    if _NOT_A_DEFINITION.match(line):
+        return []
+    lead = _LEAD_AT.match(line)
+    if lead:
+        rest = line[lead.end():]
+        assigned = _FIELD.match(rest)  # a field or constant: `Map<K, V> cache = ...` is linked as cache
+        if assigned:
+            return [assigned.group(1)]
+        found = re.findall(r"[A-Za-z_]\w*", rest)[:1]
+        before_paren = re.match(r"[^(]*?\b([A-Za-z_]\w*)\s*\(", rest)
+        if before_paren:
+            found.insert(0, before_paren.group(1))
+        return found
+    setting = _SETTING.match(line)
+    if setting:
+        name = setting.group(2)
+        top = len(setting.group(1).expandtabs(4)) == setting_indent
+        return [name] if top and name not in _NOT_SETTINGS else []
+    c_style = _C_STYLE.match(line)
+    if c_style and line.rstrip().endswith(("{", ")")):
+        return [c_style.group(1)]
+    return []
+
+
+def parts_of(text: str, markdown: bool = False) -> List[dict]:
+    """The parts of a text file a link can point at, in file order: [{"name", "kind", "line"}] (line counts from 1;
+    kind as part_kind). For Markdown (`markdown`, see is_markdown) its headings, never one in a fenced code block;
+    for other files functions, classes and top-level settings. Each one is checked against section_text: listed
+    only if section_text(text, name, markdown) finds the part starting at that line, so a name that would link
+    something else (an earlier match) isn't listed. Names a link can't hold ("#", ",", "@") are left out. At most
+    MAX_PARTS."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    found, seen = [], set()
+    if markdown:
+        fenced = _in_fence(lines)
+        candidates = [(i, [m.group(2)]) for i, line in enumerate(lines)
+                      if not fenced[i] for m in [_HEADING.match(line)] if m]
+    else:
+        first = text.lstrip()[:1]
+        setting_indent = 0
+        if first in "{[":  # JSON: the settings are the keys one level in
+            setting_indent = next((len(m.group(1).expandtabs(4)) for line in lines
+                                   for m in [_SETTING.match(line)] if m), 0)
+        candidates = [(i, _candidates(line, setting_indent)) for i, line in enumerate(lines) if line.strip()]
+    for i, names in candidates:
+        for name in names:
+            if len(found) >= MAX_PARTS:
+                return found
+            if not name or name != name.strip() or name in seen or any(c in name for c in "#,@"):
+                continue
+            part = section_text(text, name, markdown)
+            if part is None or part.split("\n", 1)[0] != lines[i].strip():
+                continue
+            seen.add(name)
+            found.append({"name": name, "kind": part_kind(lines[i]), "line": i + 1})
+            break
+    return found
+
+
 def _section_print(text: str, name: str, markdown: bool = False) -> str:
     part = section_text(text, name, markdown)
     return "missing" if part is None else hashlib.sha1(part.encode("utf-8")).hexdigest()[:12]

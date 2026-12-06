@@ -883,6 +883,23 @@ def _shown(text: str, in_file: bool = False) -> str:
     return flat[:MAX_FACT].rstrip() + f"… (cut: {where})"
 
 
+def nearby(project: str, vector: List[str], mem_id: str, related: str = "") -> tuple:
+    """The memories closest to one just saved as mem_id: (similarity of `related` or None, close, others). close are
+    (id, similarity, text) at or above config.SAME_FACT_SIMILARITY (possible duplicates of the new copy), others
+    those down to config.RELATED_SIMILARITY; neither holds mem_id or `related`. Used by remember and the dashboard's
+    Add a note.
+    Similarity can't tell "same fact" from "same topic" (the scores overlap, see config.SAME_FACT_SIMILARITY) or
+    "contradicts" from "related", so the fact is always saved and the closest memories are shown for the person or
+    the AI to judge."""
+    hits = run("MEM.SEARCH", project, 4, "VECTOR", *vector)
+    related_sim = next((float(sc) for mid, sc, _ in hits if mid == related), None) if related else None
+    others = [(mid, float(sc), text) for mid, sc, text in hits
+              if mid not in (mem_id, related) and float(sc) >= config.RELATED_SIMILARITY]
+    close = [o for o in others if o[1] >= config.SAME_FACT_SIMILARITY]
+    others = [o for o in others if o[1] < config.SAME_FACT_SIMILARITY]
+    return related_sim, close, others
+
+
 @core_tool()
 def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", new: bool = False) -> str:
     """Save a durable fact about this project so future sessions, in any AI tool, know it.
@@ -939,23 +956,16 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
         reply = f"Saved as {mem_id}."
         if replaces:  # the engine retired it in the same command (MEM.ADD ... REPLACES)
             return reply + f" {replaces} retired; {mem_id} replaces it."
-        # Similarity can't tell "same fact" from "same topic" (the scores overlap, see config.SAME_FACT_SIMILARITY)
-        # or "contradicts" from "related", so the fact is always saved and the closest memories are shown for the
-        # AI to judge: close ones as possible duplicates of the new copy, the rest as memories it may replace.
-        hits = run("MEM.SEARCH", project_name(), 4, "VECTOR", *vector)
+        related_sim, close, others = nearby(project_name(), vector, mem_id, related)
         if outcome == "possible_conflict":
             # The engine matched `related` very closely and recorded a pending conflict, which only
             # resolve_conflict clears (mark_outdated would leave it in list_conflicts), so that's the call offered.
             old = dict(zip(*[iter(run("MEM.GET", related))] * 2))
-            sim = next((f" (similarity {float(sc):.2f})" for mid, sc, _ in hits if mid == related), "")
+            sim = f" (similarity {related_sim:.2f})" if related_sim is not None else ""
             reply += (f"\nPossible duplicate of [{related}]{sim}: {_shown(old.get('text') or '')}"
                       f"\nIf it says the same thing, or yours updates it, keep one copy: "
                       f"resolve_conflict(\"{mem_id}\", \"{related}\", replaces_old=True). If both are separate "
                       f"true facts: resolve_conflict(\"{mem_id}\", \"{related}\", replaces_old=False).")
-        others = [(mid, float(sc), text) for mid, sc, text in hits
-                  if mid not in (mem_id, related) and float(sc) >= config.RELATED_SIMILARITY]
-        close = [o for o in others if o[1] >= config.SAME_FACT_SIMILARITY]
-        others = [o for o in others if o[1] < config.SAME_FACT_SIMILARITY]
         try:
             shared = _team_hits(vector, 2, config.SAME_FACT_SIMILARITY)
         except Exception:
