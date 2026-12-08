@@ -511,31 +511,61 @@ def file_hash(path: Path, stop=None, like: Optional[str] = None) -> str:
 def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool = False,
                    like: Optional[dict] = None) -> dict:
     """link -> hash of what it points at now, or "missing". A whole file gets file_hash (its git blob hash, or a
-    document's content hash); a part of a file ("a.py#product", see team.split_link) gets the same 12-hex hash of
-    that part that team memories use. `like` (link -> saved hash) makes each whole file's hash the kind its saved
-    one is (file_hash), for callers that compare with it.
+    document's content hash); a part of a file ("a.py#product", see team.split_link) gets the same hash of that
+    part that team memories use (12 hex, or for a Word section, Excel sheet or PDF page "c1-" + 12 hex). `like`
+    (link -> saved hash) makes each hash the kind its saved one is (file_hash, team.as_before), for callers that
+    compare with it.
     A file that kept changing while it was read (FileChanging) is "missing", like any file that can't be read,
     unless the caller asks for `changing`: then it's CHANGING. Only callers that handle it ask (check_staleness,
     link_files, confirm, Mender's rules)."""
     from . import team  # team imports this module
     root = root or repo_root()
     result = {}
+    pages = _pdf_pages(paths, root, like or {})  # one read of each PDF for all its page links
     for p in paths:
         path, name = team.split_link(root, p)
         try:
             if not (root / path).is_file():
                 result[p] = "missing"
+            elif p in pages:
+                if isinstance(pages[p], Exception):
+                    raise pages[p]
+                result[p] = pages[p]
             else:
-                result[p] = team._now(root, p) if name else file_hash(root / path, like=(like or {}).get(p))
+                saved = (like or {}).get(p)
+                target = root / path  # a document's part raises FileChanging as its whole file does
+                result[p] = team._part_print(target, path, name, saved) if name else file_hash(target, like=saved)
         except OSError as e:
             result[p] = CHANGING if changing and isinstance(e, FileChanging) else "missing"
     return result
 
 
+def _pdf_pages(paths: List[str], root: Path, like: dict) -> dict:
+    """link -> its part hash (or the OSError reading it raised) for the page links of each PDF linked by more than
+    one page, each PDF read once for all of them (pdfpart.page_states). Links saved the old way (team.as_before)
+    are left to content_hashes."""
+    from . import dochash, pdfpart, team
+    by_file = {}
+    for p in paths:
+        path, name = team.split_link(root, p)
+        if name and Path(path).suffix.lower() == ".pdf" and not team.as_before(path, like.get(p)):
+            by_file.setdefault(path, []).append((p, name))
+    out = {}
+    for path, links in by_file.items():
+        if len(links) < 2 or not (root / path).is_file():
+            continue
+        try:
+            states = pdfpart.page_states(root / path, [name for _, name in links])
+            out.update({p: states[name] if dochash.marked(states[name]) else "missing" for p, name in links})
+        except OSError as e:
+            out.update({p: e for p, _ in links})
+    return out
+
+
 def link_problem(paths: List[str], root: Optional[Path] = None, proven: bool = False) -> str:
     """Why these links can't be saved, or "" if they can. A part's name can't hold "#" (a link is split at its
-    last "#", see hash_in_part), "," or "@" (the list of links is split on them). Only a text file can be linked
-    by part (see part_of_document). Personal links (remember, Mender) and team links (team.add) both check here.
+    last "#", see hash_in_part), "," or "@" (the list of links is split on them). Only a text file, or a Word
+    section, Excel sheet or PDF page that's there, can be linked by part (see part_of_document). Personal links (remember, Mender) and team links (team.add) both check here.
     `proven`: the links were saved before (team.promote), so a "#" counts only where a real file proves it."""
     from . import team
     root = root or repo_root()
@@ -586,16 +616,58 @@ def left_out(links: List[str]) -> str:
 
 def part_of_document(link: str, root: Path) -> str:
     """Why `link` can't be saved if it names a part (path#symbol) of a file that isn't text (team.is_binary: a
-    document, picture or archive, or anything with a NUL byte), else "". Parts are found in text, so a part of a
-    PDF would be matched against its raw bytes. A real file whose name holds "#" is still linked whole."""
-    from . import team
+    document, picture or archive, or anything with a NUL byte), else "". A Word (.docx) section, an Excel (.xlsx)
+    sheet and a PDF page can be linked when the file has that part and it has text (see document_part_problem);
+    a part of any other such file can't, since parts are found in text. A real file whose name holds "#" is still
+    linked whole."""
+    from . import dochash, team
     if not link.strip():
         return ""
     path, name = team.split_link(root, relative(link, root))
     if not name or not team.is_binary(root / path):
         return ""
-    return (f"\"{link.strip()}\" names a part of {path}, which isn't a text file: link the whole file ({path}); "
-            f"parts of documents aren't supported yet.")
+    if dochash.has_parts(path):
+        return document_part_problem(root / path, path, name)
+    return (f"\"{link.strip()}\" names a part of {path}, which isn't a text file: link the whole file ({path}). "
+            f"Only text files, Word (.docx) sections, Excel (.xlsx) sheets and PDF pages can be linked by part.")
+
+
+def document_part_problem(target: Path, path: str, name: str) -> str:
+    """Why part `name` of a .docx, .xlsx or .pdf can't be linked, or "" if it can (dochash.part_state)."""
+    from . import dochash, pdfpart
+    suffix = Path(path).suffix.lower()
+    whole = f"link the whole file ({path})"
+    if not target.is_file():
+        return f"There's no file {path}, so it has no part \"{name}\"."
+    try:
+        state = dochash.part_state(target, name)
+    except pdfpart.Busy:
+        return (f"{path} couldn't be read just now (it took too long, or the computer is busy); try again in a "
+                f"moment.")
+    except FileChanging:
+        return f"{path} is being written right now; try again in a moment."
+    except OSError:
+        state = dochash.UNREADABLE
+    if dochash.marked(state):
+        return ""
+    if state == dochash.UNREADABLE:
+        what = {".docx": "a Word document", ".xlsx": "an Excel workbook", ".pdf": "a PDF"}[suffix]
+        return (f"{path} can't be read as {what} (it may be damaged, protected or too big), so its parts can't be "
+                f"found: {whole}.")
+    if suffix == ".docx":
+        return (f"{path} has no heading \"{name}\". Link a heading as it's written in the document (case doesn't "
+                f"matter), or {whole}.")
+    if suffix == ".xlsx":
+        return f"{path} has no sheet \"{name}\". Link a sheet by its name (case doesn't matter), or {whole}."
+    n = pdfpart.page_number(name)
+    if n is None:
+        return f"\"{name}\" isn't a page: link a page of {path} as {path}#page-3 (pages count from 1), or {whole}."
+    if state == dochash.PAST_END:
+        count = pdfpart.page_count(target, name)
+        return f"{path} has {count} page{'' if count == 1 else 's'}, so it has no page {n}: {whole} or a page in it."
+    if state == dochash.PAGE_ERROR:
+        return f"page {n} of {path} can't be read (its text couldn't be extracted): {whole}."
+    return f"page {n} of {path} has no text (a scanned page?): {whole}."
 
 
 def link_files(paths: List[str], root: Optional[Path] = None) -> str:
@@ -663,6 +735,7 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
         return newly_stale
     current = content_hashes(sorted({link for _, _, entries, _ in linked for link, _ in entries}), root, changing=True)
     by_bytes = {}  # link -> blob hash, for documents whose saved hash is a byte hash (see _same_bytes)
+    old_parts = {}  # link -> its hash read the old way, for a document part saved before those were linked
     from . import team
     with team.search_pass():  # one time and size budget for every moved file this check looks for
         for mid, text, entries, files in linked:
@@ -671,6 +744,11 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
             changed, upgrade = [], {}
             for link, saved in entries:
                 now = current.get(link)
+                path, name = team.split_link(root, link)
+                if name and now not in (saved, CHANGING) and team.as_before(path, saved):
+                    if link not in old_parts:
+                        old_parts[link] = team._now(root, link, like=saved)
+                    now = old_parts[link]
                 if now in (saved, CHANGING):
                     continue
                 same = _same_bytes(link, saved, now, root, by_bytes)
@@ -679,9 +757,9 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
                 if same:
                     upgrade[link] = now
                     continue
-                changed.append((link, saved))
+                changed.append((link, saved, now))
             if changed:
-                what = ", ".join(what_happened(link, saved, current.get(link), root) for link, saved in changed)
+                what = ", ".join(what_happened(link, saved, now, root) for link, saved, now in changed)
                 run("MEM.STATUS", mid, "stale", "REASON", f"{what} {FILE_CHANGE}")
                 newly_stale.append(f"[{mid}] \"{_shown(text)}\" is now marked outdated: {what}.")
             elif upgrade:
@@ -912,7 +990,8 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
     files: repo-relative paths this fact depends on (e.g. ["docker-compose.yml"]), so the memory
     can be flagged when those files change. Any file type works as a whole file (PDF, docx, xlsx, ...). For one
     part of a big text file, use path#symbol (a function, class, setting or Markdown section, e.g.
-    "api/v1.py#product"): then only a change to that part flags it. Parts of documents aren't supported.
+    "api/v1.py#product"): then only a change to that part flags it. In a document: a Word section by its heading
+    ("plan.docx#Pricing"), an Excel sheet by its name ("budget.xlsx#Q1"), or a PDF page ("paper.pdf#page-3").
     replaces: the id of a memory this fact makes untrue (e.g. "m42"), to save and retire it in one call.
     new: ignored; kept only for backward compatibility. Don't pass it: a fact is never refused for being similar
     to another.

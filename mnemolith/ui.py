@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlparse
 
 import redis
 
-from . import __version__, config, connect, engine, mender, portability, server, team
+from . import __version__, config, connect, dochash, engine, mender, pdfpart, portability, server, team
 from . import repos as repo_tools
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
@@ -72,6 +72,7 @@ KINDS = {
     "TOML": (".toml",), "XML": (".xml",),
 }
 _KIND_OF = {suffix: kind for kind, suffixes in KINDS.items() for suffix in suffixes}
+DOCUMENT_PARTS = {".docx": "section", ".xlsx": "sheet", ".pdf": "page"}  # what a part of one is (dochash.part_state)
 MAX_PART_FILE = 1_000_000  # a text file bigger than this isn't read to list its parts or tell a part's kind
 
 
@@ -82,9 +83,11 @@ def kind_of(path: str) -> str:
 
 def describe_link(link: str, root: Optional[Path] = None, texts: Optional[dict] = None) -> dict:
     """A link without its hash ("docs/Plan.docx", "README.md#Setup") in a person's words: {"file", "name", "folder",
-    "kind", "part", "part_kind"}. part is "" for a whole file. part_kind is "section" for a part of a Markdown file;
-    for other text files "function", "class" or "setting" when the part's first line says (read from `root`, which
-    must be the project's folder), else "part". `texts` caches files read, for a list of links."""
+    "kind", "part", "part_kind"}. part is "" for a whole file. part_kind is "section" for a part of a Markdown file
+    or a Word (.docx) file, "sheet" for an Excel (.xlsx) file, "page" for a PDF's "page-3" (all from the name, with
+    nothing read); for other text files "function", "class" or "setting" when the part's first line says (read
+    from `root`, which must be the project's folder), else "part". `texts` caches files read, for a list of
+    links."""
     if root:
         file, part = team.split_link(root, link)
     else:  # split as split_link does, without asking the disk whether a file's own name holds the "#"
@@ -96,7 +99,10 @@ def describe_link(link: str, root: Optional[Path] = None, texts: Optional[dict] 
     kind = "Folder" if root and (root / file).is_dir() else kind_of(file)
     part_kind = ""
     if part:
-        part_kind = "section" if team.is_markdown(file) else _part_kind(root, file, part, texts)
+        part_kind = (DOCUMENT_PARTS.get(p.suffix.lower()) or ("section" if team.is_markdown(file) else "")
+                     or _part_kind(root, file, part, texts))
+        if part_kind == "page" and pdfpart.page_number(part) is None:
+            part_kind = "part"
     return {"file": file, "name": p.name, "folder": "" if str(p.parent) == "." else p.parent.as_posix(),
             "kind": kind, "part": part, "part_kind": part_kind}
 
@@ -819,8 +825,12 @@ MAX_WALKED = 5000  # files a plain folder's walk lists at most, before the searc
 
 
 def _file_entry(root: Path, rel: str) -> dict:
+    """A file a note can link: "text" (not team.is_binary) and "has_parts" (a text file, or a .docx, .xlsx or .pdf
+    whose sections, sheets or pages can be linked: see api_parts)."""
     full = root / rel
-    return {"path": rel, **describe_link(rel, root), "text": not team.is_binary(full)}  # root: "a#b.md" is one file
+    text = not team.is_binary(full)
+    return {"path": rel, **describe_link(rel, root), "text": text,  # root: "a#b.md" is one file
+            "has_parts": text or dochash.has_parts(rel)}
 
 
 def api_files(q, _body) -> dict:
@@ -878,14 +888,44 @@ def _project_file(root: Path, path: str) -> str:
     return rel
 
 
+_NO_PARTS = {
+    ".docx": "has no headings, so it's linked as a whole file. A heading is a paragraph with an outline level (Word's "
+             "Heading styles have one).",
+    ".xlsx": "has no sheets whose names a link can hold (no \"#\", \",\" or \"@\"), so it's linked as a whole file.",
+    ".pdf": "has no pages with text (a scanned page has none), so it's linked as a whole file.",
+}
+_READ_AS = {".docx": "a Word document", ".xlsx": "an Excel workbook", ".pdf": "a PDF"}
+
+
+def _document_parts(full: Path, name: str) -> dict:
+    """{"parts", "message"} for a .docx, .xlsx or .pdf (dochash.parts)."""
+    suffix = full.suffix.lower()
+    try:
+        found, problem = dochash.parts(full)
+    except pdfpart.Busy:
+        return {"parts": [], "message": f"{name} couldn't be read just now (it took too long, or the computer is "
+                                        f"busy). Try again in a moment."}
+    except server.FileChanging:
+        return {"parts": [], "message": f"{name} is being written right now. Try again in a moment."}
+    except OSError:
+        problem, found = dochash.UNREADABLE, []
+    if problem:
+        return {"parts": [], "message": f"{name} can't be read as {_READ_AS[suffix]} (it may be damaged, protected "
+                                        f"or too big), so it's linked as a whole file."}
+    return {"parts": found, "message": "" if found else f"{name} {_NO_PARTS[suffix]}"}
+
+
 def api_parts(q, _body) -> dict:
-    """The parts of one of the project's text files a note can be linked to (team.parts_of). A document, picture or
-    other file that isn't text has none: it's linked as a whole file."""
+    """The parts of one of the project's files a note can be linked to: a text file's (team.parts_of: each with its
+    "line"), a Word file's headings (each with its "level"), an Excel file's sheets, a PDF's pages that have text
+    (dochash.parts). Any other file that isn't text has none: it's linked as a whole file."""
     project = _need(q, "project")
     root = _repo_or_error(project)
     rel = _project_file(root, _need(q, "path"))
     out = _file_entry(root, rel)
     full = root / rel
+    if not out["text"] and dochash.has_parts(rel):
+        return dict(out, **_document_parts(full, out["name"]))
     if not out["text"]:
         return dict(out, parts=[], message=f"{out['name']} is linked as a whole file.")
     if full.stat().st_size > MAX_PART_FILE:

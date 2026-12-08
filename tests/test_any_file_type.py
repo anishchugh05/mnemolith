@@ -119,10 +119,20 @@ def mems(monkeypatch):
 
 # ---------- (a) parts only of text files ----------
 
-@pytest.mark.parametrize("link", ["report.pdf#Intro", "plan.docx#Scope", "budget.xlsx#Totals", "data#header"])
-def test_a_part_of_a_file_that_is_not_text_is_refused(folder, link):
+ONLY_PARTS_OF = "Only text files, Word (.docx) sections, Excel (.xlsx) sheets and PDF pages can be linked by part."
+
+
+# A Word section, an Excel sheet and a PDF page can be linked now (tests/test_document_parts.py); these files aren't
+# real documents, so their parts are refused, each with its own reason. Any other file that isn't text still can't.
+@pytest.mark.parametrize("link,said", [
+    ("report.pdf#Intro", "\"Intro\" isn't a page: link a page of report.pdf as report.pdf#page-3"),
+    ("report.pdf#page-1", "report.pdf can't be read as a PDF"),
+    ("plan.docx#Scope", "plan.docx can't be read as a Word document"),
+    ("budget.xlsx#Totals", "budget.xlsx can't be read as an Excel workbook"),
+    ("data#header", ONLY_PARTS_OF)])
+def test_a_part_of_a_file_that_is_not_text_is_refused(folder, link, said):
     problem = server.link_problem([link], folder)
-    assert "link the whole file" in problem and "parts of documents aren't supported yet" in problem
+    assert "link the whole file" in problem and said in problem
     assert server.link_problem([link.split("#")[0]], folder) == ""  # the whole file is fine
 
 
@@ -136,7 +146,7 @@ def test_utf16_text_is_linked_whole(folder):
     # UTF-16 has a NUL byte in every ASCII character, and parts are found in UTF-8 text, so a part of it
     # couldn't be followed: it's linked as a whole file, and Mender's rules don't compare it.
     assert team.is_binary(folder / "notes-utf16.txt")
-    assert "parts of documents aren't supported yet" in server.link_problem(["notes-utf16.txt#Intro"], folder)
+    assert ONLY_PARTS_OF in server.link_problem(["notes-utf16.txt#Intro"], folder)
     assert server.link_problem(["notes-utf16.txt"], folder) == ""
 
 
@@ -149,7 +159,7 @@ def test_a_real_file_whose_name_holds_a_hash_is_still_linked_whole(folder):
 def test_remember_refuses_a_part_of_a_pdf_and_stores_nothing(folder, mems, monkeypatch):
     monkeypatch.chdir(folder)
     reply = server.remember("The intro says hello.", files=["report.pdf#Intro"])
-    assert reply.startswith("Not saved:") and "parts of documents aren't supported yet" in reply
+    assert reply.startswith("Not saved:") and "isn't a page" in reply
     assert mems == {}
     assert server.remember("The report is the source.", files=["report.pdf"]).startswith("Saved as m1.")
 
@@ -158,7 +168,7 @@ def test_a_team_share_with_a_part_of_a_pdf_is_refused(repo):
     team.init(repo)
     with pytest.raises(team.TeamError) as e:
         team.add(repo, "The intro says hello.", ["report.pdf#Intro"])
-    assert "parts of documents aren't supported yet" in str(e.value)
+    assert "isn't a page" in str(e.value)
     assert team.add(repo, "The report is the source.", ["report.pdf"]).files[0][0] == "report.pdf"
 
 
@@ -167,7 +177,7 @@ def test_propose_fix_refuses_a_part_of_a_pdf_passed_as_files(repo, mems, monkeyp
     mems["m1"] = {"status": "stale", "text": "The report is the source.", "project": "shop",
                   "files": server.link_files(["report.pdf"], repo), "reason": f"report.pdf changed {server.FILE_CHANGE}"}
     reply = mender.propose("m1", "The new report is the source.", "edited", False, "test", ["report.pdf#Intro"], repo)
-    assert reply.startswith("Not saved:") and "parts of documents aren't supported yet" in reply
+    assert reply.startswith("Not saved:") and "isn't a page" in reply
 
 
 def test_a_part_of_a_pdf_saved_before_behaves_exactly_as_before(folder, mems):

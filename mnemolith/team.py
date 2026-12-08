@@ -636,17 +636,36 @@ def _file_print(path: Path, stop=None, like: Optional[str] = None) -> str:
     return fingerprint(path, stop)
 
 
-def _now(root: Path, link: str, like: Optional[str] = None) -> str:
+def as_before(path: str, saved: Optional[str]) -> bool:
+    """Whether a part link's saved hash on a .docx, .xlsx or .pdf is from before their parts could be linked (no
+    "c1-" marker; normally "missing", since the part was looked for in the file's decoded bytes). Such a link is
+    read exactly that old way, so the upgrade flags nothing; confirming it gives it a part hash (dochash)."""
+    from . import dochash
+    return dochash.has_parts(path) and bool(saved) and not dochash.marked(saved)
+
+
+def _part_print(target: Path, path: str, name: str, like: Optional[str] = None, stop=None) -> str:
+    """The hash of the part `name` of a file: a section of a Word file, a sheet of an Excel file or a page of a PDF
+    (dochash.part_hash, "c1-" + 12 hex) unless `like` was saved the old way (as_before); else the part of the text
+    (_section_print)."""
+    from . import dochash
+    if dochash.has_parts(path) and not as_before(path, like):
+        return dochash.part_hash(target, name, stop)
+    return _section_print(target.read_bytes().decode("utf-8", errors="replace"), name, is_markdown(path))
+
+
+def _now(root: Path, link: str, like: Optional[str] = None, changing: bool = False) -> str:
     """The fingerprint of a linked file, folder or part of a file as it is now; "missing" if it's gone (or, for
     a folder, empty or too big to follow). A folder's fingerprint covers the names and contents of its files, by
-    their bytes. `like`: the saved fingerprint it will be compared with (see _file_print)."""
+    their bytes. `like`: the saved fingerprint it will be compared with (see _file_print and _part_print). `changing`: a
+    file that kept changing, or a PDF that couldn't be read just now, raises server.FileChanging instead."""
     try:
         path, name = split_link(root, link)
         target = root / path
         if name:
             if not target.is_file():
                 return "missing"
-            return _section_print(target.read_bytes().decode("utf-8", errors="replace"), name, is_markdown(path))
+            return _part_print(target, path, name, like)
         if target.is_file():
             return _file_print(target, like=like)
         if not target.is_dir():
@@ -658,7 +677,9 @@ def _now(root: Path, link: str, like: Optional[str] = None) -> str:
         for file in names:
             h.update(f"{file}\0{fingerprint(root / file)}\n".encode("utf-8"))
         return h.hexdigest()[:12]
-    except OSError:
+    except OSError as e:
+        if changing and isinstance(e, server.FileChanging):
+            raise
         return "missing"
 
 
@@ -674,14 +695,28 @@ MAX_PART_MOVES = 256
 _PART_MOVES_LOCK = threading.Lock()
 
 
-def _has_part(root: Path, file: str, name: str, saved: str) -> bool:
-    """Whether `file` has the part `name`, unchanged (its part hash is `saved`)."""
+def _has_part(root: Path, file: str, name: str, saved: str, budget: Optional["SearchBudget"] = None) -> bool:
+    """Whether `file` has the part `name`, unchanged (its part hash is `saved`). A part of a document
+    (dochash.part_hash) is read within the search's budget, as same_contents reads a moved document: one over
+    MAX_MOVE_SIZE only if it fits in what's left of its bytes. Raises server.OutOfTime when its time is up, and
+    pdfpart.Busy when a PDF couldn't be read just now (that's not knowing, not "no such part here")."""
+    from . import dochash, pdfpart
     try:
         target = root / file
-        if target.stat().st_size > MAX_MOVE_SIZE:
+        size = target.stat().st_size
+        if dochash.has_parts(file) and dochash.marked(saved):
+            budget = budget or _budget()
+            if size > MAX_MOVE_SIZE:
+                if size > budget.big_bytes:
+                    return False
+                budget.big_bytes -= size
+            return dochash.part_hash(target, name, stop=budget.read_limit(size)) == saved
+        if size > MAX_MOVE_SIZE:
             return False
         text = target.read_bytes().decode("utf-8", errors="replace")
-    except OSError:
+    except pdfpart.Busy:
+        raise
+    except OSError:  # gone, unreadable, or kept changing while it was read (server.FileChanging)
         return False
     # a cheap look for the name first (case-blind, as Markdown headings match), before the part regexes
     return name.lower() in text.lower() and _section_print(text, name, is_markdown(file)) == saved
@@ -823,9 +858,13 @@ def moved_to(root: Path, link: str, saved: str = "", same=None) -> Optional[str]
     key = (str(root), link, saved)
     with _PART_MOVES_LOCK:
         cached = _PART_MOVES.get(key) if part_search else None
-    if cached and cached[0] == "hit" and _has_part(root, cached[1], name, saved):
-        return f"{cached[1]}#{name}"
     budget = _budget()
+    from . import pdfpart
+    try:
+        if cached and cached[0] == "hit" and _has_part(root, cached[1], name, saved, budget):
+            return f"{cached[1]}#{name}"
+    except (server.OutOfTime, pdfpart.Busy):  # couldn't tell this time: the hit is kept for the next search
+        return None
     files = budget.files(root)
     base = Path(path).name
     same_name = [f for f in files if Path(f).name == base]
@@ -839,13 +878,18 @@ def moved_to(root: Path, link: str, saved: str = "", same=None) -> Optional[str]
         if not (cached and cached == ("miss", seen)):
             looked_at_all = True
             for f in pool:
-                if budget.out_of_time():
+                try:
+                    if budget.out_of_time():
+                        raise server.OutOfTime()
+                    if _has_part(root, f, name, saved, budget):
+                        found = f
+                        break
+                except server.OutOfTime:
                     looked_at_all = False
                     break
-                if _has_part(root, f, name, saved):
-                    found = f
-                    break
-            if found or looked_at_all:  # a search cut short by the deadline isn't remembered as a miss
+                except pdfpart.Busy:  # a PDF that couldn't be read just now: the others may still have the part
+                    looked_at_all = False
+            if found or looked_at_all:  # a search cut short, or with a PDF unread, isn't remembered as a miss
                 _keep_part_move(key, ("hit", found) if found else ("miss", seen))
     if found is None and len(same_name) == 1:
         found = same_name[0]
@@ -871,7 +915,13 @@ def _changed(mem: Memory, root: Path) -> List[str]:
     for link, saved in mem.files:
         if not saved:
             continue
-        now = _now(root, link, like=saved)  # a byte fingerprint is compared by bytes until it's next confirmed
+        try:
+            now = _now(root, link, like=saved, changing=True)  # a byte fingerprint is compared by bytes until confirmed
+        except server.FileChanging as e:
+            from . import pdfpart
+            if isinstance(e, pdfpart.Busy):
+                continue  # a PDF that couldn't be read just now: nothing is known, so nothing is said
+            now = "missing"  # a file being written, as before
         if now == saved:
             continue
         what = describe(link, root)
@@ -1984,6 +2034,15 @@ def _git(root: Path, *args: str) -> Optional[str]:
     return out.stdout if out.returncode == 0 else None
 
 
+def _git_bytes(root: Path, *args: str) -> Optional[bytes]:
+    """_git's output as bytes, for a document's version from history."""
+    try:
+        out = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
 def pr_check(root: Path, base: str) -> List[dict]:
     """[{name, text, path, why}] for each team memory this branch may have made out of date."""
     start = (_git(root, "merge-base", base, "HEAD") or "").strip()
@@ -2003,10 +2062,19 @@ def pr_check(root: Path, base: str) -> List[dict]:
             if name:
                 if path not in touched:
                     continue
-                before = _git(root, "show", f"{start}:{path}")
-                after = (root / path).read_bytes().decode("utf-8", errors="replace") if (root / path).is_file() else None
-                was = _section_print(before, name, is_markdown(path)) if before is not None else "missing"
-                now = _section_print(after, name, is_markdown(path)) if after is not None else "missing"
+                from . import dochash
+                if dochash.has_parts(path) and not as_before(path, _saved):  # a section, sheet or page: by bytes
+                    before = _git_bytes(root, "show", f"{start}:{path}")
+                    try:
+                        was = dochash.part_of_bytes(before, Path(path).suffix, name) if before is not None else "missing"
+                        now = _now(root, link, changing=True)
+                    except server.FileChanging:  # a PDF that couldn't be read just now: nothing to say about it
+                        continue
+                else:
+                    before = _git(root, "show", f"{start}:{path}")
+                    after = (root / path).read_bytes().decode("utf-8", errors="replace") if (root / path).is_file() else None
+                    was = _section_print(before, name, is_markdown(path)) if before is not None else "missing"
+                    now = _section_print(after, name, is_markdown(path)) if after is not None else "missing"
                 if was != now:
                     why.append(f"`{name}` in `{path}` {'changed' if now != 'missing' else 'is gone'}")
             elif path in touched:
