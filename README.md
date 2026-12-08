@@ -191,8 +191,9 @@ Already keep notes for your AI in `CLAUDE.md`, `AGENTS.md`, or Cursor rules? Run
 
 You don't need an AI tool to manage memories. In the dashboard you can:
 - add a project folder with **Add project**: choose it, or paste its location;
-- write a memory yourself with **Add a note**. Link it to files in the project's folder, or to one part of a text file
-  (a Markdown section, or a function, class or setting in code). A Word, Excel or PDF file is linked as a whole file.
+- write a memory yourself with **Add a note**. Link it to files in the project's folder, or to one part of a file: a
+  Markdown section, a function, class or setting in code, a section of a Word (`.docx`) file, a sheet of an Excel
+  (`.xlsx`) file, or a page of a PDF that has text. Other files that aren't text are linked as a whole file.
 - reword one of your own memories with **Edit…** in its details. The new wording is saved as a new memory that
   replaces the old one, linked to the same file versions, so a memory waiting for a decision still waits.
 
@@ -446,8 +447,9 @@ That is for a whole file. Your AI can also link a part of one, as `path#symbol` 
 `path#symbol@<hash of the part>`, a 12-character hash of that part only, so an edit elsewhere in the file doesn't
 flag the memory, and one that removes the part says `` `symbol` is no longer in path``. A symbol that contains `#`,
 `,` or `@` is refused, for team memories too (`README.md#Using C# today` would be read as part `today` of a file
-`README.md#Using C`). Parts work only in text files: `report.pdf#Intro` is refused, with a note to link the whole
-file.
+`README.md#Using C`). Parts work in text files and in three kinds of document (a Word section, an Excel sheet, a PDF
+page; see "Parts of Word, Excel and PDF files" below). In any other file that isn't text, such as a `.pptx`, a
+`.doc` or an image, a part is refused, with a note to link the whole file.
 
 Any file type can be linked as a whole file (a PDF, a `.docx`, an `.xlsx`, an image), and an edit to it flags the
 memory, because the fingerprint is of its bytes.
@@ -497,6 +499,64 @@ Links saved before this keep their byte hash, and upgrading flags nothing. Two c
 
 Teammates should upgrade together. A Mnemolith from before this reads a `c1-` link as a file it can't find: it
 doesn't flag that link even when the document changes, and its `team confirm` of that memory is refused.
+
+#### Parts of Word, Excel and PDF files
+
+A memory can follow one part of a document instead of the whole file. Its link is stored as
+`path#part@c1-<12-character hash>`, hashed by what the part says under the same rules as a whole document above, so
+saving the file again without edits flags nothing, and an edit flags only the part it's in. In the dashboard's
+**Add a note**, **Link only one part…** lists a document's parts.
+- **Word section, `report.docx#Pricing`:** from the heading `Pricing` through its subsections, up to the next
+  heading of the same or a higher level. A heading is a paragraph with an outline level, set on the paragraph or on
+  its style (Word's Heading styles have one); a style's name doesn't count. The name is matched with case ignored
+  and runs of spaces read as one, and if two headings have the same name, the first one is linked. The section
+  counts its text (tables included, fields by their instruction), and the hyperlink targets and pictures inside it.
+  Headers, footers, footnotes, endnotes and comments belong to no section, so editing them flags no section (they
+  do flag a link to the whole file).
+- **Excel sheet, `budget.xlsx#Q1`:** the sheet named `Q1`, matched with case ignored, as Excel itself does. It
+  counts the sheet's name, whether it's hidden, and its cells, plus the workbook's date system and all its defined
+  names, since a formula on the sheet can read any of them: changing a defined name flags every sheet. A name that
+  belongs to one sheet (an AutoFilter or a print area, say) counts by that sheet's name, not its position, so
+  reordering sheets, or adding text on another sheet, flags nothing.
+- **PDF page, `paper.pdf#page-3`:** pages count from 1. A page counts by its text as
+  [pypdf](https://pypi.org/project/pypdf/) extracts it, with runs of white space read as one space; pictures,
+  annotations and form fields don't count. A page with no text (a scanned page) can't be linked: every such page
+  would look the same. Page numbers are positions, so a page added or removed before page 3 makes `page-3` another
+  page, and the memory is flagged as changed (or, past the last page, as missing).
+
+These are refused, with a note saying why: a heading or sheet the file doesn't have, a page past the last one, with
+no text, or whose text pypdf fails to extract, a page named any other way than `page-N`, and a file that can't be read
+(damaged, needing a password to open, or past the limits below). A sheet whose name holds `#`, `,` or `@` (Excel
+allows them) can't be linked and isn't listed. An empty heading paragraph can't be linked either, but it still ends
+the section above it, by its level.
+A heading or sheet that was renamed, or a page that's gone, reads as `` `Pricing` is no longer in report.docx``;
+the moved-file search finds the same part, unchanged, in a file that was renamed or moved.
+
+Three more things to know:
+- **A sheet follows its own cells and formulas.** A formula counts by its text, not its result, so a result that
+  changes only because a cell on another sheet changed doesn't flag the sheet.
+- **A workbook not made by Excel** (written by another program or a script) may show as changed once, the first time
+  Excel saves it, even with no edits: its sheets and its whole-file link. After that, saving it again without edits
+  flags nothing.
+- **A heading's text is part of its section.** Changing it, even only its capitals, counts as a change to that
+  section. The link still finds the section, since names match with case ignored.
+
+A Word or Excel part is read with the same limits as a whole document, but with no byte fallback: a file that can't be
+read has no parts, so its part links read as missing. A PDF is read by pypdf in a separate, short-lived Python
+process. A check of your personal memories starts one per PDF for all the page links it checks, and a check of team
+memories one per page link (either kind of check also starts one per candidate PDF when it looks for a moved one).
+Sending it the file and waiting for its answer share one 10-second limit, after which the process is stopped, so a
+malformed file can't crash Mnemolith or keep it waiting longer than that. A file over 200 MB or 5,000 pages, one that
+needs a password to open, or one that pypdf can't parse can't be read, and that is kept until the file changes. An
+encrypted PDF that opens without a password (its owner only limited printing or copying) is read like any other. When
+the process doesn't finish in time, can't start or runs out of memory, Mnemolith can't tell: a check keeps the memory
+as it was and tries again next time, and a new link is refused with "try again in a moment". pypdf's text can change
+between its versions, so Mnemolith pins pypdf to one minor version (7.3) and mixes that version into each page's hash:
+a release that moves the pin changes every page hash, so each page link is flagged once.
+
+Mender's rules still don't compare documents: a memory linked to a part of one waits for you or your AI tool, as
+for a whole document. Part links to these files saved before they could be linked (stored as `...@missing`) are
+read exactly as before, so upgrading flags nothing; confirming such a memory gives the link a part hash.
 
 The pull-request check (`mnemolith team check`) still lists a memory whose document was saved again in the branch,
 because it looks at which files the branch changed, not at their contents.

@@ -15,6 +15,7 @@ dependencies = [
     "mcp>=1.2",
     "fastembed>=0.3",
     "redis>=5.0",
+    "pypdf>=7.3,<7.4",  # PDF page links; its text output is part of each page hash (see mnemolith/pdfpart.py)
 ]
 
 [project.urls]

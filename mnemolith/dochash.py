@@ -19,6 +19,9 @@ A file that can't be read this way gets "" and is byte-hashed instead, the same 
 zip (an encrypted Office file is an OLE file), a damaged zip, not Word or Excel inside, a DTD in its XML, more
 than MAX_MEMBERS members, more than MAX_UNZIPPED bytes unzipped or MAX_XML of them XML. Only standard library: zipfile, an
 incremental ElementTree parser whose finished elements are cleared, hashlib.
+
+Parts (part_state, parts): a Word section ("report.docx#Pricing") and an Excel sheet ("budget.xlsx#Q1") are hashed
+by the same rules, read with the same caps; a PDF page ("paper.pdf#page-3") by pdfpart. See part_state.
 """
 import hashlib
 import os
@@ -28,6 +31,7 @@ import struct
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import server
@@ -101,26 +105,29 @@ def digest(path: Path, stop=None) -> str:
     return server.stat_cached("doc", path, lambda: _settled(path, stop), min_size=0)
 
 
-def _settled(path: Path, stop=None) -> str:
+def _settled(path: Path, stop=None, read=None, failed=""):
     for _ in range(server.HASH_ATTEMPTS):
-        got = _once(path, stop)
+        got = _once(path, stop, read, failed)
         if got is not None:
             return got
     raise server.FileChanging(f"{path} kept changing while it was hashed")
 
 
-def _once(path: Path, stop=None):
-    """One read: the hash, "" (byte-hash it), or None if the file changed while it was read."""
+def _once(path: Path, stop=None, read=None, failed=""):
+    """One read: the hash, "" (byte-hash it), or None if the file changed while it was read. `read`, if given,
+    reads the open file instead of of_file (a part, see part_state); `failed` is what's given when the file can't
+    be read."""
     with open(path, "rb") as f:
         before = os.fstat(f.fileno())
         if isinstance(stop, server.ReadLimit) and not stop.spend(before.st_size):
             raise server.FileChanging(f"{path} changed size, and the search has no room to read it at its new size")
         try:
-            got = of_file(_Upto(f, before.st_size), path.suffix.lower(), stop)
+            upto = _Upto(f, before.st_size)
+            got = read(upto) if read else of_file(upto, path.suffix.lower(), stop)
         except (server.OutOfTime, server.FileChanging):
             raise
         except _FALLBACK:
-            got = ""
+            got = failed
         after = os.fstat(f.fileno())
     if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
         return None  # caught mid-write: what was read may be half of each version
@@ -252,9 +259,9 @@ def _cleared(events, open_):
             del open_[-1][:]  # every earlier child of the parent has ended too
 
 
-def of_file(f, suffix: str, stop=None) -> str:
-    """The content hash of an open .docx or .xlsx (a seekable binary file). Raises one of _FALLBACK if it can't
-    be read as one."""
+@contextmanager
+def _opened(f, stop=None):
+    """An open .docx or .xlsx (a seekable binary file) as an _Unzip, once its directory passes the caps."""
     if not _directory_ok(f):
         raise Unreadable("not a zip, or its directory is too big")
     f.seek(0)
@@ -264,7 +271,13 @@ def of_file(f, suffix: str, stop=None) -> str:
             raise Unreadable("too many members, or says it unzips to more than MAX_UNZIPPED")
         if any(i.compress_type not in METHODS for i in infos):
             raise Unreadable("compressed with something other than deflate")
-        z = _Unzip(zf, stop)
+        yield _Unzip(zf, stop)
+
+
+def of_file(f, suffix: str, stop=None) -> str:
+    """The content hash of an open .docx or .xlsx (a seekable binary file). Raises one of _FALLBACK if it can't
+    be read as one."""
+    with _opened(f, stop) as z:
         h = hashlib.sha1(f"mnemolith {MARK} {suffix}\n".encode())
         if suffix == ".docx":
             _docx(z, h)
@@ -339,6 +352,24 @@ def _word_text(z: _Unzip, name: str, h) -> bool:
     """Feeds a Word part's text into `h`, one non-empty paragraph per line (a line break inside one is "\\v"),
     fields as {instruction}. A field's shown result is skipped, except what a person entered in a legacy form field:
     a FORMTEXT's text, and a FORMCHECKBOX's or FORMDROPDOWN's state from its ffData. Whether it had any text."""
+    wrote = False
+    for para in _paragraphs(z, name):
+        if para["text"]:
+            h.update(para["text"].encode("utf-8", "surrogatepass") + b"\n")
+            wrote = True
+    return wrote
+
+
+# r:id / r:embed, in transitional and Strict OOXML (the Strict one is what Word's "Strict Open XML" saves)
+REL = ("http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+       "http://purl.oclc.org/ooxml/officeDocument/relationships")
+
+
+def _paragraphs(z: _Unzip, name: str):
+    """A Word part's paragraphs in order, as _word_text reads them: {"text" (stripped, maybe ""), "style" (its
+    pStyle, or None), "outline" (its own outlineLvl, or None), "field" (whether a field's instruction is in its
+    text), "refs" (r:id/r:embed values of what's inside it: pictures, hyperlinks)}. A last one holds any text after
+    the last paragraph (not in valid Word XML, but never lost)."""
     # open fields, innermost last: [instruction so far, its result: False (not yet), SKIP or KEEP, instruction
     # emitted, form state from ffData]
     fields = []
@@ -346,12 +377,16 @@ def _word_text(z: _Unzip, name: str, h) -> bool:
     form = None    # inside a field's ffData: {"box": ..., "list": ...}
     within = ""    # inside ffData's checkBox or ddList
     line = []
-    wrote = False
+    paras = []     # open paragraphs, innermost last (a text box's paragraph sits inside another)
+    props = 0      # inside a paragraph's pPr
+    change = 0     # inside pPrChange: the properties before a tracked change, not the paragraph's own
 
     def emit_field(field, outer):
         # a field inside another's shown result (a PAGEREF in a table of contents) is part of that result
         if not field[2] and not any(f[1] == SKIP for f in outer):
             line.append("{" + " ".join(field[0].split()) + "}" + _form_state(field[3]))
+            if paras:
+                paras[-1]["field"] = True
         field[2] = True
 
     for event, elem in z.events(name):
@@ -359,9 +394,27 @@ def _word_text(z: _Unzip, name: str, h) -> bool:
         if ns == MC and tag == "Fallback":
             fallback += 1 if event == "start" else -1
             continue
-        if fallback or (ns not in W and not (ns in MATH and tag == "t")):
+        if fallback:
+            continue
+        if event == "start" and paras and elem.attrib:
+            paras[-1]["refs"].update(v for k, v in elem.attrib.items() if k[:1] == "{" and _ns(k)[0] in REL)
+        if ns not in W and not (ns in MATH and tag == "t"):
             continue
         val = elem.get(f"{{{ns}}}val")
+        if tag == "p":
+            if event == "start":
+                paras.append({"text": "", "style": None, "outline": None, "field": False, "refs": set()})
+                continue
+        elif tag == "pPr":
+            props += 1 if event == "start" else -1
+            continue
+        elif tag == "pPrChange":
+            change += 1 if event == "start" else -1
+            continue
+        elif tag in ("pStyle", "outlineLvl") and props and not change and paras:
+            if event == "start":
+                paras[-1]["style" if tag == "pStyle" else "outline"] = val
+            continue
         if event == "start":
             if tag == "fldChar":
                 kind = elem.get(f"{{{ns}}}fldCharType", "")
@@ -394,11 +447,10 @@ def _word_text(z: _Unzip, name: str, h) -> bool:
             continue
         # end of an element: its text is complete
         if tag == "p":
-            text = "".join(line).strip()
+            para = paras.pop() if paras else {"style": None, "outline": None, "field": False, "refs": set()}
+            para["text"] = "".join(line).strip()
             line = []
-            if text:
-                h.update(text.encode("utf-8", "surrogatepass") + b"\n")
-                wrote = True
+            yield para
         elif tag == "fldSimple" and fields:
             fields.pop()
         elif tag == "instrText" and fields:
@@ -411,16 +463,26 @@ def _word_text(z: _Unzip, name: str, h) -> bool:
             line.append("\t")
         elif tag in ("br", "cr"):
             line.append("\v")  # not "\n", which ends a paragraph; neither can be in XML text as a character
-    text = "".join(line).strip()  # text after the last paragraph (not in valid Word XML, but never lost)
-    if text:
-        h.update(text.encode("utf-8", "surrogatepass") + b"\n")
-        wrote = True
-    return wrote
+    yield {"text": "".join(line).strip(), "style": None, "outline": None, "field": False, "refs": set()}
 
 
 # ---------- Excel ----------
 
 def _xlsx(z: _Unzip, h) -> None:
+    sheets = _workbook(z, h)
+    strings = _shared_strings(z) if "xl/sharedStrings.xml" in z.names else []
+    for sheet, state, part in sheets:
+        if part not in z.names:  # a sheet whose part can't be found: damaged, so byte-hashed, never left out
+            raise Unreadable(f"sheet {sheet!r} has no part")
+        h.update(f"\x1esheet {sheet}\x1f{state}\n".encode("utf-8", "surrogatepass"))
+        _cells(z, part, strings, h)
+
+
+def _workbook(z: _Unzip, h, scope_by_name: bool = False) -> list:
+    """Feeds the workbook-wide lines into `h` (date1904, then the defined names) and returns its sheets in
+    workbook order: [(name, state, part)]. A defined name scoped to one sheet carries that sheet's position
+    (localSheetId), which Excel rewrites when sheets move; `scope_by_name` (a sheet's hash) writes the sheet's name
+    instead, so a reorder doesn't change it. The whole-file hash keeps the position, as recipe c1 always has."""
     if "xl/workbook.xml" not in z.names:
         raise Unreadable("no xl/workbook.xml")
     targets = {}
@@ -441,16 +503,24 @@ def _xlsx(z: _Unzip, h) -> None:
         elif event == "start" and tag == "workbookPr":
             date1904 = elem.get("date1904", "0").strip().lower() in ("1", "true")
         elif event == "end" and tag == "definedName":
-            defined.append(f"{elem.get('name', '')}\x1f{elem.get('localSheetId', '')}\x1f{(elem.text or '').strip()}")
+            defined.append((elem.get("name", ""), elem.get("localSheetId", ""), (elem.text or "").strip()))
+    if scope_by_name:
+        defined = [(name, _scope_name(scope, sheets), value) for name, scope, value in defined]
+    defined = [f"{name}\x1f{scope}\x1f{value}" for name, scope, value in defined]
     h.update(f"\x1edate1904 {int(date1904)}\n".encode())
     for name in sorted(defined):
         h.update(f"\x1ename {name}\n".encode("utf-8", "surrogatepass"))
-    strings = _shared_strings(z) if "xl/sharedStrings.xml" in z.names else []
-    for sheet, state, part in sheets:
-        if part not in z.names:  # a sheet whose part can't be found: damaged, so byte-hashed, never left out
-            raise Unreadable(f"sheet {sheet!r} has no part")
-        h.update(f"\x1esheet {sheet}\x1f{state}\n".encode("utf-8", "surrogatepass"))
-        _cells(z, part, strings, h)
+    return sheets
+
+
+def _scope_name(scope: str, sheets: list) -> str:
+    """A defined name's localSheetId as the sheet it points at ("sheet Q1"). "" (the whole workbook) stays "", and
+    an id that points at no sheet is kept as written."""
+    try:
+        at = int(scope)
+        return "sheet " + sheets[at][0] if at >= 0 else scope
+    except (ValueError, IndexError):
+        return scope
 
 
 def _shared_strings(z: _Unzip) -> list:
@@ -517,3 +587,254 @@ def _cell_line(cell: dict, strings: list) -> str:
         except ValueError:
             value = value.strip()
     return f"{cell['r']}\x1f{kind}\x1f{value}\n"
+
+
+# ---------- parts: a Word section, an Excel sheet, a PDF page ----------
+# A part's hash is MARK + 12 hex, the length of a text file's part hash, so a saved one says how it was made. A
+# part hash saved without the marker on one of these files (a link saved before parts of documents could be linked,
+# normally "...@missing") is read the old way (team.part_as_before), so nothing is flagged by the upgrade.
+# There's no byte fallback: a part can't be found in bytes, so a file that can't be read has no parts ("missing").
+
+PART_SUFFIXES = (".docx", ".xlsx", ".pdf")
+# What part_state gives when there's no hash; part_hash turns each into "missing".
+NO_PART = "missing"          # no heading or sheet by that name, or not a page name
+UNREADABLE = "unreadable"    # damaged, over a cap, protected, or (a PDF) too slow to read
+NO_TEXT = "no text"          # a PDF page without extractable text (a scanned page): every one would hash the same
+PAST_END = "past the end"    # a PDF page number past its last page
+PAGE_ERROR = "page error"    # a PDF page whose text pypdf failed to extract (not the same as having none)
+MAX_PARTS = 300              # parts listed for a person to pick from, as team.MAX_PARTS
+NOT_IN_NAMES = "#,@"         # a link can't hold these in a part's name (server.link_problem): never listed
+
+
+def has_parts(path) -> bool:
+    """Whether a file's parts are read by this module (a Word section, an Excel sheet, a PDF page)."""
+    return Path(str(path)).suffix.lower() in PART_SUFFIXES
+
+
+def part_hash(path: Path, name: str, stop=None) -> str:
+    """The hash of a part of a .docx, .xlsx or .pdf (MARK + 12 hex), or "missing" when there's no such part or
+    the file can't be read. See part_state."""
+    got = part_state(path, name, stop)
+    return got if marked(got) else "missing"
+
+
+def part_state(path: Path, name: str, stop=None) -> str:
+    """MARK + 12 hex for the part `name` of a .docx (a section: the heading paragraph whose text is `name`, through
+    the next heading of the same or a higher level), a .xlsx (the sheet called `name`) or a .pdf ("page-3"), else
+    NO_PART, UNREADABLE, NO_TEXT or PAST_END. Names match with case ignored (a heading's runs of white space as
+    one space); the first heading of that name wins. Kept like the other hashes (server.stat_cached); `stop`,
+    server.OutOfTime and server.FileChanging as for digest."""
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        from . import pdfpart
+        return pdfpart.page_state(path, name, stop)
+    return server.stat_cached("part\0" + name, path, lambda: _settled(
+        path, stop, lambda f: _part_of_file(f, suffix, name, stop), UNREADABLE), min_size=0)
+
+
+def part_of_bytes(data: bytes, suffix: str, name: str) -> str:
+    """part_hash of a file's bytes held in memory (a version from git history)."""
+    import io
+    suffix = suffix.lower()
+    if suffix == ".pdf":
+        from . import pdfpart
+        got = pdfpart.page_states_of(io.BytesIO(data), len(data), [name])[name]  # may raise pdfpart.Busy
+    else:
+        try:
+            got = _part_of_file(io.BytesIO(data), suffix, name)
+        except _FALLBACK:
+            got = UNREADABLE
+    return got if marked(got) else "missing"
+
+
+def parts(path: Path) -> tuple:
+    """The parts of a .docx (headings: {"name", "kind": "section", "level"}), .xlsx ({"name", "kind": "sheet"}) or
+    .pdf (pages with text: {"name": "page-3", "kind": "page", "page": 3}) a link can point at, in order, and a
+    problem: "" or UNREADABLE (the file can't be read; no parts). Each name listed finds that part (part_state);
+    names a link can't hold (NOT_IN_NAMES) aren't listed. At most MAX_PARTS. Raises server.FileChanging if the file
+    kept changing while it was read."""
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        from . import pdfpart
+        return pdfpart.pages(path)
+    got = _settled(path, None, lambda f: _parts_of_file(f, suffix), UNREADABLE)
+    return ([], UNREADABLE) if got == UNREADABLE else (got, "")
+
+
+def _part_of_file(f, suffix: str, name: str, stop=None) -> str:
+    with _opened(f, stop) as z:
+        if suffix == ".docx":
+            return _docx_section(z, name)
+        if suffix == ".xlsx":
+            return _xlsx_sheet(z, name)
+    raise Unreadable(suffix)
+
+
+def _parts_of_file(f, suffix: str) -> list:
+    with _opened(f) as z:
+        if suffix == ".docx":
+            return _docx_headings(z)
+        if suffix == ".xlsx":
+            return _xlsx_sheets(z)
+    raise Unreadable(suffix)
+
+
+def _fold(text: str) -> str:
+    """How part names are compared: case ignored, runs of white space as one space."""
+    return " ".join(text.split()).casefold()
+
+
+def _listable(name: str) -> bool:
+    return bool(name) and name == name.strip() and not any(c in name for c in NOT_IN_NAMES)
+
+
+def _word_styles(z: _Unzip) -> tuple:
+    """Paragraph styles: ({styleId: [basedOn, outlineLvl]}, the default paragraph style's id)."""
+    styles, default, current, props, change = {}, None, None, 0, 0
+    if "word/styles.xml" not in z.names:
+        return styles, default
+    for event, elem in z.events("word/styles.xml"):
+        ns, tag = _ns(elem.tag)
+        if ns not in W:
+            continue
+        val = elem.get(f"{{{ns}}}val")
+        if tag == "style":
+            current = None
+            if event == "start" and elem.get(f"{{{ns}}}type", "paragraph") == "paragraph":
+                current = elem.get(f"{{{ns}}}styleId", "")
+                styles[current] = [None, None]
+                if elem.get(f"{{{ns}}}default") is not None and _on(elem.get(f"{{{ns}}}default")):
+                    default = current
+        elif current is None:
+            continue
+        elif tag == "pPr":
+            props += 1 if event == "start" else -1
+        elif tag == "pPrChange":
+            change += 1 if event == "start" else -1
+        elif event == "start" and tag == "basedOn" and not props:
+            styles[current][0] = val
+        elif event == "start" and tag == "outlineLvl" and props and not change:
+            styles[current][1] = val
+    return styles, default
+
+
+def _heading_level(para: dict, styles: dict, default) -> int:
+    """A paragraph's heading level, 1 to 9, from its outline level (w:outlineLvl 0 to 8) set on the paragraph or
+    on its style or a style that one is based on; 0 when it isn't a heading (no outline level, or 9: body text).
+    Style names aren't used: Word translates them and people rename them."""
+    level, style, seen = para["outline"], para["style"], set()
+    if style not in styles:
+        style = default
+    while level is None and style in styles and style not in seen:
+        seen.add(style)
+        style, level = styles[style]
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        return 0
+    return level + 1 if 0 <= level <= 8 else 0
+
+
+def _word_rels(z: _Unzip) -> dict:
+    """The body's relationships: {Id: (type, target, the zip member it names)}."""
+    out = {}
+    if "word/_rels/document.xml.rels" in z.names:
+        for event, elem in z.events("word/_rels/document.xml.rels"):
+            if event == "start" and _ns(elem.tag)[1] == "Relationship":
+                target = elem.get("Target", "")
+                full = target[1:] if target.startswith("/") else posixpath.normpath(posixpath.join("word", target))
+                out[elem.get("Id", "")] = (elem.get("Type", "").rsplit("/", 1)[-1], target, full)
+    return out
+
+
+def _docx_section(z: _Unzip, name: str) -> str:
+    """A Word section's hash: from the first heading whose text is `name` (see _fold) to the next heading of the
+    same or a higher level (a smaller number), so a section holds its subsections; a heading paragraph with no
+    text ends one too (by its outline level alone), though it can't be linked or listed. Its paragraphs' text by the
+    rules of the whole-file hash, then the targets of the hyperlinks in it and the bytes of the pictures in it, each
+    sorted. Headers, footers, footnotes, endnotes and comments belong to no section."""
+    if "word/document.xml" not in z.names:
+        raise Unreadable("no word/document.xml")
+    styles, default = _word_styles(z)
+    want = _fold(name)
+    h = hashlib.sha1(f"mnemolith {MARK} .docx section\n".encode())
+    level, refs = 0, set()
+    for para in _paragraphs(z, "word/document.xml"):
+        at = _heading_level(para, styles, default)  # an empty heading ends a section too, but has no name to link
+        if not level:
+            if not at or not para["text"] or _fold(para["text"]) != want:
+                continue
+            level = at
+        elif at and at <= level:
+            break
+        if para["text"]:
+            h.update(para["text"].encode("utf-8", "surrogatepass") + b"\n")
+        refs |= para["refs"]
+    if not level:
+        return NO_PART
+    rels = _word_rels(z)
+    links, media = [], []
+    for rid in refs:
+        kind, target, full = rels.get(rid, ("", "", ""))
+        if kind == "hyperlink":
+            links.append(target)
+        elif kind == "image":  # a linked (external) picture counts by where it points
+            media.append(z.bytes_of(full) if full in z.names else target)
+    for target in sorted(links):
+        h.update(f"\x1elink {target}\n".encode("utf-8", "surrogatepass"))
+    for picture in sorted(media):
+        h.update(f"\x1emedia {picture}\n".encode("utf-8", "surrogatepass"))
+    return MARK + h.hexdigest()[:12]
+
+
+def _docx_headings(z: _Unzip) -> list:
+    if "word/document.xml" not in z.names:
+        raise Unreadable("no word/document.xml")
+    styles, default = _word_styles(z)
+    found, seen = [], set()
+    for para in _paragraphs(z, "word/document.xml"):
+        at = _heading_level(para, styles, default) if para["text"] else 0
+        if not at:
+            continue
+        text = " ".join(para["text"].split())
+        if _fold(text) in seen:
+            continue  # the first heading of a name is the one a link finds
+        seen.add(_fold(text))
+        if para["field"] or not _listable(text):  # a field shows its result, not the "{instruction}" matched here
+            continue
+        found.append({"name": text, "kind": "section", "level": at})
+        if len(found) >= MAX_PARTS:
+            break
+    return found
+
+
+def _xlsx_sheet(z: _Unzip, name: str) -> str:
+    """An Excel sheet's hash: the date system and every defined name (a formula on the sheet can read any of
+    them), the sheet's name and state (visible, hidden), then its cells by the rules of the whole-file hash.
+    Another sheet's cells, the sheets' order and the shared strings' order don't count."""
+    h = hashlib.sha1(f"mnemolith {MARK} .xlsx sheet\n".encode())
+    sheets = _workbook(z, h, scope_by_name=True)
+    want = name.casefold()  # Excel's own sheet names are unique with case ignored
+    found = next((s for s in sheets if s[0].casefold() == want), None)
+    if found is None:
+        return NO_PART
+    sheet, state, part = found
+    if part not in z.names:
+        raise Unreadable(f"sheet {sheet!r} has no part")
+    strings = _shared_strings(z) if "xl/sharedStrings.xml" in z.names else []
+    h.update(f"\x1esheet {sheet}\x1f{state}\n".encode("utf-8", "surrogatepass"))
+    _cells(z, part, strings, h)
+    return MARK + h.hexdigest()[:12]
+
+
+def _xlsx_sheets(z: _Unzip) -> list:
+    found, seen = [], set()
+    for sheet, state, _part in _workbook(z, hashlib.sha1()):
+        if sheet.casefold() in seen:
+            continue
+        seen.add(sheet.casefold())
+        if _listable(sheet):
+            found.append({"name": sheet, "kind": "sheet", "hidden": state != "visible"})
+        if len(found) >= MAX_PARTS:
+            break
+    return found

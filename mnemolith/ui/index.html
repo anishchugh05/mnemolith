@@ -641,10 +641,14 @@ function richText(text) {
 
 // A link in a person's words (the server describes it, see ui.describe_link): the file's name, its type, the part
 // ("section “Setup”") or "whole file", and the folder it's in. Never its hash.
-const PART_WORD = { section: "section", function: "function", class: "class", setting: "setting", part: "part" };
+const PART_WORD = { section: "section", function: "function", class: "class", setting: "setting", sheet: "sheet", page: "page", part: "part" };
+// "page-3" of a PDF reads "page 3"; any other part its kind and its name in quotes
+const partName = (kind, name) => kind === "page" && /^page-\d+$/i.test(name) ? `page ${name.slice(5)}` : `${PART_WORD[kind] || "part"} “${name}”`;
+// Where a part is, next to it in the list of parts: a text file's line, a Word heading's level, a hidden sheet
+const partWhere = (p) => p.line ? `line ${p.line}` : p.level ? `heading level ${p.level}` : p.hidden ? "hidden sheet" : "";
 function partWords(f) {
   if (!f.part) return f.kind === "Folder" ? "whole folder" : "whole file";
-  return `${PART_WORD[f.part_kind] || "part"} “${f.part}”`;
+  return partName(f.part_kind, f.part);
 }
 function linkLabel(f) {
   return h("span", { class: "link" },
@@ -1794,7 +1798,7 @@ function renderNote() {
     put(picked, n.links.map((l, i) => {
       const remove = h("button", { class: "btn icon-only", type: "button", "aria-label": `Remove ${l.name}${l.part ? `, ${partWords(l)}` : ""}`,
         onclick: () => { n.links.splice(i, 1); renderPicked(Math.min(i, n.links.length - 1)); status.textContent = `Removed ${l.name}.`; } }, icon("close", 12));
-      const partButton = !l.text ? null : l.part
+      const partButton = !(l.has_parts ?? l.text) ? null : l.part
         ? h("button", { class: "linkish", type: "button", onclick: () => { l.part = ""; l.part_kind = ""; renderPicked(i); status.textContent = `${l.name}: whole file.`; } }, "Link the whole file instead")
         : h("button", { class: "linkish", type: "button", "aria-expanded": "false", onclick: (e) => partPicker(l, i, item, e.currentTarget) }, "Link only one part…");
       const item = h("li", {}, linkLabel(l), h("span", { class: "row-actions" }, partButton, remove));
@@ -1804,7 +1808,8 @@ function renderNote() {
     else if (focusIndex !== undefined) search.focus();
   };
 
-  // The parts of one text file (headings, functions, classes, settings), with a filter; picking one links only it
+  // The parts of one file (headings, functions, classes, settings; a Word file's headings, an Excel file's sheets,
+  // a PDF's pages with text), with a filter; picking one links only it
   const partPicker = async (l, i, item, button) => {
     const open = item.querySelector(".part-picker");
     if (open) { open.remove(); button.setAttribute("aria-expanded", "false"); return; }
@@ -1823,7 +1828,7 @@ function renderNote() {
       const hits = r.parts.filter((p) => !q || p.name.toLowerCase().includes(q));
       put(list, hits.length ? hits.map((p) => h("li", {}, h("button", { type: "button", onclick: () => {
         l.part = p.name; l.part_kind = p.kind; renderPicked(i); status.textContent = `${l.name}: ${partWords(l)}.`;
-      } }, `${PART_WORD[p.kind] || "part"} “${p.name}”`, h("span", { class: "line" }, `line ${p.line}`)))) : h("li", { class: "help", style: "padding:6px 4px" }, `No parts match “${filter.value.trim()}”.`));
+      } }, partName(p.kind, p.name), partWhere(p) ? h("span", { class: "line" }, partWhere(p)) : null))) : h("li", { class: "help", style: "padding:6px 4px" }, `No parts match “${filter.value.trim()}”.`));
     };
     filter.addEventListener("input", show);
     filter.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); box.remove(); button.setAttribute("aria-expanded", "false"); button.focus(); } });
@@ -1863,7 +1868,7 @@ function renderNote() {
       text, count,
       h("div", { class: "note-section" },
         h("label", { class: "field-label", for: "note-file-search" }, "Linked files (optional)"),
-        h("p", { class: "help", id: "note-files-help" }, "The note is flagged when one of them changes. For a text file you can link only one part, like a section or a function, so other edits to the file don’t flag it."),
+        h("p", { class: "help", id: "note-files-help" }, "The note is flagged when one of them changes. You can link only one part of a file, like a section, a function, a Word heading’s section, an Excel sheet or a PDF page, so other edits to the file don’t flag it."),
         h("div", { class: "search" }, icon("search", 15), search),
         foundBox, picked),
       status, error, outcome,

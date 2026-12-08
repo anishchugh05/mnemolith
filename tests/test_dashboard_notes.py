@@ -218,7 +218,7 @@ def test_a_part_of_a_document_is_refused_with_the_servers_own_sentence(budget, e
     link = "docs/Plan 2027.docx#Intro"
     status, message = error_of(ui.api_note, {}, {"project": "budget", "text": "a note", "files": [link]})
     assert status == 400 and message == "Not saved: " + server.link_problem([link], budget)
-    assert "parts of documents aren't supported yet" in message
+    assert "Plan 2027.docx can't be read as a Word document" in message  # not a real one (see the fixture)
     assert engine.sent("MEM.ADD") == []
 
 
@@ -380,9 +380,11 @@ def test_api_parts_lists_a_text_files_parts_and_none_for_a_document(budget, engi
     out = ui.api_parts({"project": "budget", "path": "src/app.py"}, {})
     assert out["path"] == "src/app.py" and out["kind"] == "Python" and out["text"] is True
     assert [p["name"] for p in out["parts"]] == ["TAX_RATE", "total", "Report", "render"]
+    assert out["has_parts"] is True
     doc = ui.api_parts({"project": "budget", "path": "docs/Plan 2027.docx"}, {})
-    assert doc["parts"] == [] and doc["text"] is False and doc["kind"] == "Word document"
-    assert doc["message"] == "Plan 2027.docx is linked as a whole file."
+    assert doc["parts"] == [] and doc["text"] is False and doc["kind"] == "Word document" and doc["has_parts"]
+    assert doc["message"] == ("Plan 2027.docx can't be read as a Word document (it may be damaged, protected or too "
+                              "big), so it's linked as a whole file.")  # not a real one (see the fixture)
 
 
 # ---------- links shown in plain words ----------
