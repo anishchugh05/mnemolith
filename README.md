@@ -555,8 +555,10 @@ between its versions, so Mnemolith pins pypdf to one minor version (7.3) and mix
 a release that moves the pin changes every page hash, so each page link is flagged once.
 
 Mender's rules still don't compare documents: a memory linked to a part of one waits for you or your AI tool, as
-for a whole document. Part links to these files saved before they could be linked (stored as `...@missing`) are
-read exactly as before, so upgrading flags nothing; confirming such a memory gives the link a part hash.
+for a whole document, and the evidence names the part: "section “Pricing” in plan.docx changed (Word document, not
+compared)", "sheet “Q1” in budget.xlsx …", "page 3 in paper.pdf …". Part links to these files saved before they
+could be linked (stored as `...@missing`) are read exactly as before, so upgrading flags nothing; confirming such
+a memory gives the link a part hash.
 
 The pull-request check (`mnemolith team check`) still lists a memory whose document was saved again in the branch,
 because it looks at which files the branch changed, not at their contents.

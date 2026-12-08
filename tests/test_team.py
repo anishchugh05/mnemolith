@@ -286,7 +286,7 @@ def test_notes_files_become_team_memories_without_secrets_or_repeats(repo):
                                     "- [ ] finish the docs\n")
     found = team.notes_to_import(repo)
     assert [n["text"] for n in found["notes"]] == ["Conventions: We use pnpm, not npm. See package.json."]
-    assert found["notes"][0]["files"] == ["package.json"] and found["skipped_secrets"] == 1
+    assert found["notes"][0]["files"] == ["package.json"] and found["held_back_count"] == 1
     made = team.import_notes(repo)
     assert len(made) == 1 and team.notes_to_import(repo)["notes"] == []
 

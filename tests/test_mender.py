@@ -205,13 +205,10 @@ KINDS = pytest.mark.parametrize("personal", [False, True], ids=["team", "persona
 
 @KINDS
 def test_staleness_memory_linked_to_check_staleness_is_not_garbled(tmp_path, personal):
+    # The only swap the part offers is path -> link, inside "path@<git blob hash>", which is link text the rules
+    # never change (2026-12-07). So nothing explains the change, and the memory waits for a decision.
     root, memory = staleness_case(tmp_path, personal)
-    draft = m.draft_with_rules(memory, root)
-    assert draft is not None
-    for garbled in GARBLED:
-        assert garbled not in draft["text"]
-    assert draft["text"].startswith("Decision: staleness compares file contents, not commits.")
-    assert draft["files"] == ["mnemolith/server.py#check_staleness"]
+    assert m.draft_with_rules(memory, root) is None
 
 
 @KINDS
@@ -224,13 +221,14 @@ def test_docstring_of_another_function_is_not_evidence_for_a_part_link(tmp_path,
 
 
 @KINDS
-def test_known_limit_part_draft_still_swaps_path_for_link_from_a_rename_inside_the_part(tmp_path, personal):
-    # check_staleness itself renamed `path` to `link` (an identifier, not a value). Telling that apart from a value
-    # change is the later docstring-and-rename work, so the draft still carries it. Fix after 0.4.4.
+def test_a_rename_inside_the_part_never_touches_link_text(tmp_path, personal):
+    # check_staleness itself renamed `path` to `link`. The old rules drafted "stored as link@<git blob hash>"; link
+    # and fingerprint text is now left exactly as it is (Anish, 2026-12-07), so there's no draft.
     root, memory = staleness_case(tmp_path, personal)
-    draft = m.draft_with_rules(memory, root)
-    assert "stored as link@<git blob hash>" in draft["text"]
-    assert "path → link" in draft["reason"]
+    v = compare(team.section_text(SERVER_OLD, "check_staleness"),
+                team.section_text(SERVER_NEW, "check_staleness"), STALENESS_MEMORY)
+    assert "path@<git blob hash>" in v["text"] and "link@" not in v["text"] and not v["swaps"]
+    assert m.draft_with_rules(memory, root) is None
 
 
 @KINDS
@@ -320,15 +318,15 @@ def test_known_limit_bare_number_does_not_update_a_value_with_a_unit(tmp_path):
     assert draft is None or draft["text"] == "The timeout is 30s"
 
 
-def test_known_limit_whole_file_link_still_swaps_path_for_link(tmp_path):
-    # A whole-file link to server.py sees every function, so the path -> link rename still feeds the draft.
-    # Docstring and rename handling is left for later. The common words in the reworded docstring ("the" ->
-    # "what", "file" -> "it", "contents" -> "now") are no longer swapped.
-    draft = whole_file_draft(tmp_path, "mnemolith/server.py", SERVER_OLD, SERVER_NEW, STALENESS_MEMORY)
-    assert draft is not None
-    assert "stored as link@<git blob hash>" in draft["text"]
+def test_whole_file_link_never_swaps_path_for_link_in_link_text(tmp_path):
+    # A whole-file link to server.py sees every function, including the path -> link rename, and the reworded
+    # docstring's common words ("the" -> "what", "file" -> "it", "contents" -> "now"). None of it is a value the
+    # memory states, and "path@<git blob hash>" is link text the rules never change: no draft.
+    v = compare(SERVER_OLD, SERVER_NEW, STALENESS_MEMORY)
+    assert v["text"] == STALENESS_MEMORY
     for garbled in GARBLED:
-        assert garbled not in draft["text"]
+        assert garbled not in v["text"]
+    assert whole_file_draft(tmp_path, "mnemolith/server.py", SERVER_OLD, SERVER_NEW, STALENESS_MEMORY) is None
 
 
 @pytest.mark.parametrize("old, new, text, expected", [

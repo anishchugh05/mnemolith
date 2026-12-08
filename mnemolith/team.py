@@ -899,8 +899,20 @@ def moved_to(root: Path, link: str, saved: str = "", same=None) -> Optional[str]
 
 
 def describe(link: str, root: Path) -> str:
+    """A link in words: "a.py", "`product` in a.py", and for a PDF's page "page 3 in paper.pdf" (as Mender's
+    evidence says it)."""
     path, name = split_link(root, link)
-    return f"`{name}` in {path}" if name else path
+    return f"{part_words(path, name)} in {path}" if name else path
+
+
+def part_words(path: str, name: str) -> str:
+    """A part's name as a link reads it: "page 3" for a PDF's page-3, else "`name`"."""
+    if path.lower().endswith(".pdf"):
+        from . import pdfpart
+        page = pdfpart.page_number(name)
+        if page is not None:
+            return f"page {page}"
+    return f"`{name}`"
 
 
 def changed(mem: Memory, root: Path) -> List[str]:
@@ -933,7 +945,7 @@ def _changed(mem: Memory, root: Path) -> List[str]:
         if new:
             out.append(f"{path} moved to {split_link(root, new)[0]}")
         elif name and (root / path).is_file():
-            out.append(f"`{name}` is no longer in {path}")
+            out.append(f"{part_words(path, name)} is no longer in {path}")
         else:
             out.append(f"{path} was deleted")
     return out
@@ -1599,14 +1611,14 @@ def write_index(root: Path) -> bool:
 
 
 def notes_to_import(root: Path) -> dict:
-    """Notes in CLAUDE.md, AGENTS.md and Cursor rules that could become team memories: {notes, skipped_secrets,
+    """Notes in CLAUDE.md, AGENTS.md and Cursor rules that could become team memories: {notes, held_back_count,
     more}. Leaves out what the team already has, anything that fails the secret check, and notes that don't
     read like a fact about the project."""
     from . import portability
     have = {" ".join(m.text.lower().split()).rstrip(".") for m in load(root)}
     files = portability.note_files(root)
     rels = [p.relative_to(root).as_posix() for p in files]
-    notes, seen, secrets_skipped = [], set(), 0
+    notes, seen, held_back_count = [], set(), 0
     for path, rel in zip(files, rels):
         try:
             raw = path.read_text(encoding="utf-8", errors="replace")
@@ -1622,10 +1634,10 @@ def notes_to_import(root: Path) -> dict:
             if missing:
                 continue  # mentions a file that doesn't exist, so it's probably already out of date
             if scan_secrets(text):
-                secrets_skipped += 1
+                held_back_count += 1
                 continue
             notes.append({"text": text, "files": linked, "from": rel})
-    return {"notes": notes[:MAX_IMPORT], "more": max(0, len(notes) - MAX_IMPORT), "skipped_secrets": secrets_skipped}
+    return {"notes": notes[:MAX_IMPORT], "more": max(0, len(notes) - MAX_IMPORT), "held_back_count": held_back_count}
 
 
 def import_notes(root: Path) -> List[Memory]:
