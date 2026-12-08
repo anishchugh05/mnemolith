@@ -885,14 +885,105 @@ def test_a_pdf_that_couldnt_be_read_just_now_isnt_remembered_as_not_moved(folder
     assert team.moved_to(folder, "paper.pdf#page-3", page) == "paper-v2.pdf#page-3"
 
 
-def test_mender_rules_dont_compare_a_document_part(repo, mems):
+def _edit_part(repo, kind):
+    if kind == "section":
+        docx(repo / "plan.docx", edited(PLAN, "Prices start at 10.", "Prices start at 12."))
+    elif kind == "sheet":
+        xlsx(repo / "budget.xlsx", [("Q1", "visible", {"A1": "Revenue", "B1": 150, "B2": ("f", "B1*Rate", 110)}),
+                                    ("Q2", "visible", {"A1": "Revenue", "B1": 120}),
+                                    ("Notes", "hidden", {"A1": "Draft numbers"})])
+    else:
+        pdf(repo / "paper.pdf", [text_page("Introduction to widgets"), IMAGE_PAGE, text_page("Prices go up in June")])
+
+
+DOCUMENT_PART_CASES = pytest.mark.parametrize("link, kind, label", [
+    ("plan.docx#Pricing", "section", "section “Pricing” in plan.docx changed (Word document, not compared)"),
+    ("budget.xlsx#Q1", "sheet", "sheet “Q1” in budget.xlsx changed (Excel workbook, not compared)"),
+    ("paper.pdf#page-3", "page", "page 3 in paper.pdf changed (PDF, not compared)"),
+], ids=["word-section", "excel-sheet", "pdf-page"])
+
+
+@DOCUMENT_PART_CASES
+def test_mender_rules_dont_compare_a_document_part(repo, mems, link, kind, label):
+    # The evidence names the part and the kind of document, not "binary file" (2026-12-07)
     memory = {"id": "m1", "status": "stale", "text": "Prices start at 10.",
-              "files": server.link_files(["plan.docx#Pricing"], repo)}
-    docx(repo / "plan.docx", edited(PLAN, "Prices start at 10.", "Prices start at 12."))
+              "files": server.link_files([link], repo)}
+    _edit_part(repo, kind)
     git(repo, "commit", "-qam", "two")
     assert mender.draft_with_rules(mender.personal_as_memory(repo, memory), repo) is None
     assert mender.change_evidence(mender.personal_as_memory(repo, memory), repo) == [
+        {"kind": "file", "label": label, "detail": ""}]
+
+
+@DOCUMENT_PART_CASES
+def test_list_stale_names_a_changed_document_part(repo, mems, monkeypatch, link, kind, label):
+    monkeypatch.setattr(mender, "enabled", lambda: True)
+    mems["m1"] = {"status": "stale", "text": "Prices start at 10.", "project": "notes",
+                  "files": server.link_files([link], repo), "reason": f"{link} changed {server.FILE_CHANGE}"}
+    _edit_part(repo, kind)
+    git(repo, "commit", "-qam", "two")
+    out = mender.describe_stale("notes", repo)
+    assert f"  {label}: read it as it is now." in out
+    assert "binary" not in out
+
+
+def test_a_whole_document_still_reads_as_a_binary_file(repo, mems):
+    memory = {"id": "m1", "status": "stale", "text": "Prices start at 10.",
+              "files": server.link_files(["plan.docx"], repo)}
+    _edit_part(repo, "section")
+    git(repo, "commit", "-qam", "two")
+    assert mender.change_evidence(memory, repo) == [
         {"kind": "file", "label": "plan.docx changed (binary file, not compared)", "detail": ""}]
+
+
+@DOCUMENT_PART_CASES
+def test_list_stale_names_a_changed_document_part_of_a_team_memory(repo, link, kind, label):
+    team.init(repo)
+    mem = team.add(repo, "Prices start at 10.", [link])
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "memory")
+    _edit_part(repo, kind)
+    git(repo, "commit", "-qam", "two")
+    out = mender.describe_team_stale("notes", repo)
+    assert mem.id in out and f"  {label}: read it as it is now." in out
+    assert "binary" not in out
+
+
+def test_the_evidence_names_the_part_of_a_moved_document(repo, mems):
+    memory = mender.personal_as_memory(repo, {"id": "m1", "status": "stale", "text": "Prices start at 10.",
+                                              "files": server.link_files(["plan.docx#Pricing"], repo)})
+    (repo / "docs").mkdir()
+    git(repo, "mv", "plan.docx", "docs/offer.docx")  # staged, so git's rename detection finds it
+    assert mender.change_evidence(memory, repo) == [
+        {"kind": "file", "label": "plan.docx moved to docs/offer.docx", "detail": ""},
+        {"kind": "file", "label": "section “Pricing” in docs/offer.docx changed (Word document, not compared)",
+         "detail": ""}]
+
+
+def test_the_stale_reason_names_a_pdf_page_like_the_evidence(folder):
+    # "page 3 in paper.pdf", as Mender's evidence says it; other parts keep their name in backticks
+    assert team.describe("paper.pdf#page-3", folder) == "page 3 in paper.pdf"
+    assert team.describe("paper.pdf#Intro", folder) == "`Intro` in paper.pdf"
+    assert team.describe("plan.docx#Pricing", folder) == "`Pricing` in plan.docx"
+    assert team.describe("README.md#Intro", folder) == "`Intro` in README.md"
+    assert server.what_happened("paper.pdf#page-3", "c1-x", "c1-y", folder) == "page 3 in paper.pdf changed"
+    assert server.shown_link("paper.pdf#page-3", folder) == "page 3 in paper.pdf"
+
+
+def test_a_gone_pdf_page_reads_page_n_everywhere(folder, repo):
+    # server.what_happened (personal), team._changed (team) and mender._refuse_gone_parts all say "page N"
+    assert server.what_happened("paper.pdf#page-9", "c1-x", "missing", folder) == "page 9 is no longer in paper.pdf"
+    assert server.what_happened("plan.docx#Gone", "c1-x", "missing", folder) == "`Gone` is no longer in plan.docx"
+    with pytest.raises(mender.Refused) as refused:
+        mender._refuse_gone_parts(["paper.pdf#page-9", "plan.docx#Gone"], folder)
+    assert str(refused.value).startswith(
+        "page 9 is no longer in paper.pdf and `Gone` is no longer in plan.docx, so this can't be confirmed")
+    team.init(repo)
+    mem = team.add(repo, "Prices go up in May.", ["paper.pdf#page-3"])
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "memory")
+    pdf(repo / "paper.pdf", [text_page("Introduction to widgets")])  # page 3 is gone
+    assert "page 3 is no longer in paper.pdf" in team.changed(mem, repo)
 
 
 def test_the_pull_request_check_compares_document_parts(repo):

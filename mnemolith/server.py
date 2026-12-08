@@ -708,7 +708,7 @@ def what_happened(link: str, saved: str, now: str, root: Path) -> str:
     if new:
         return f"{path} moved to {team.split_link(root, new)[0]}"
     if name and (root / path).is_file():
-        return f"`{name}` is no longer in {path}"
+        return f"{team.part_words(path, name)} is no longer in {path}"
     return f"{path} was deleted"
 
 

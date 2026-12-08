@@ -1028,8 +1028,8 @@ def _offer_import(root, args, asked_for: bool = False) -> bool:
     if found["more"]:
         print(f"  ({found['more']} more were left out: {team.MAX_IMPORT} is plenty to review at once. Run "
               f"`mnemolith team import` again later for the rest.)")
-    if found["skipped_secrets"]:
-        print(f"  ({found['skipped_secrets']} left out because they look like they contain a password or key.)")
+    if found["held_back_count"]:
+        print(f"  ({found['held_back_count']} left out because they look like they contain a password or key.)")
     one = len(notes) == 1
     if not args.yes and not _ask(f"Add {'it as a team memory' if one else 'them as team memories'}? Everyone with "
                                  f"access to this repo will see {'it' if one else 'them'}."):

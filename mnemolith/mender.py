@@ -113,6 +113,26 @@ def _label(root: Path, link: str) -> str:
 
 
 BINARY_NOTE = "binary file, not compared"
+# What a part of a document is, and what the document is, for saying which part changed (ui.DOCUMENT_PARTS, ui.KINDS)
+DOCUMENT_PART_KINDS = {".docx": ("section", "Word document"), ".xlsx": ("sheet", "Excel workbook"),
+                       ".pdf": ("page", "PDF")}
+
+
+def _not_compared(link: str, path: str, now: Optional[str] = None) -> str:
+    """Says a file the rules don't compare changed: "plan.docx changed (binary file, not compared)", or for a part
+    of a Word, Excel or PDF file the part and its kind: "section “Pricing” in plan.docx changed (Word document, not
+    compared)", "sheet “Q1” in …", "page 3 in …". `link` is the saved link (path#part), `now` where the file is now
+    when it moved."""
+    from . import pdfpart
+    now = now or path
+    name = link[len(path) + 1:] if link.startswith(path + "#") else ""
+    kinds = DOCUMENT_PART_KINDS.get(Path(now).suffix.lower())
+    if not name or not kinds:
+        return f"{now} changed ({BINARY_NOTE})"
+    part_kind, file_kind = kinds
+    page = pdfpart.page_number(name) if part_kind == "page" else None
+    words = f"page {page}" if page is not None else f"{'part' if part_kind == 'page' else part_kind} “{name}”"
+    return f"{words} in {now} changed ({file_kind}, not compared)"
 
 
 def _binary_changed(root: Path, path: str, saved: str) -> bool:
@@ -288,8 +308,10 @@ def _changed_span(old: str, new: str) -> Tuple[str, str]:
     return old[i:len(old) - j].strip(), new[i:len(new) - j].strip()
 
 
-def _line_pairs(old_lines: List[str], new_lines: List[str]) -> Tuple[List[Tuple[str, str]], List[str], List[str]]:
-    """Changed lines, as (old, new) pairs where a line was edited, plus lines only removed and only added."""
+def _line_pairs(old_lines: List[str], new_lines: List[str], around: Optional[list] = None) -> Tuple[
+        List[Tuple[str, str]], List[str], List[str]]:
+    """Changed lines, as (old, new) pairs where a line was edited, plus lines only removed and only added. With
+    `around`, also each pair's whole changed block (old lines, new lines), in the order of the pairs."""
     pairs, removed, added = [], [], []
     sm = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
@@ -308,6 +330,8 @@ def _line_pairs(old_lines: List[str], new_lines: List[str]) -> Tuple[List[Tuple[
             if best_j is not None and best >= 0.45:
                 used.add(best_j)
                 pairs.append((o, news[best_j]))
+                if around is not None:
+                    around.append(("\n".join(olds), "\n".join(news)))
             else:
                 removed.append(o)
         added += [n for j, n in enumerate(news) if j not in used]
@@ -316,19 +340,104 @@ def _line_pairs(old_lines: List[str], new_lines: List[str]) -> Tuple[List[Tuple[
 
 def swaps_for(old_line: str, new_line: str) -> List[Tuple[str, str]]:
     """Value swaps one edited line implies, most specific first: the whole changed value ("postgres:16" ->
-    "mysql:8"), then single words and versions inside it ("postgres" -> "mysql")."""
+    "mysql:8"), then single words and versions inside it ("postgres" -> "mysql"). An empty list when the line only
+    added something, or renames code and changes more (see _line_swaps)."""
+    return _line_swaps(old_line, new_line)[0]
+
+
+def _line_swaps(old_line: str, new_line: str, old_around: str = "",
+                new_around: str = "") -> Tuple[List[Tuple[str, str]], bool]:
+    """swaps_for, and whether the line is unsure: it renames code ("inside" -> "rel_inside") and changes something
+    else too ("if inside(path, REPO):" -> "rel = rel_inside(path, REPO)"). An unsure line gives no swaps, and the
+    rules then give no draft at all (a garbled draft costs more than a missing one).
+    Only a real replacement makes a swap. Not one where the old value is still in the new line ("Path" ->
+    "Path, stop=None", "saved" -> "saved, now": something was only added), and not a word that's still there
+    ("checks and adapters" -> "checks, adapters and roles" doesn't make "adapters" -> "roles"), nor in the rest of
+    the changed block (`old_around`, `new_around`: a line split in two keeps its words in the other half)."""
     out = []
+    new_words = {t.lower() for t in _tokens(new_line + "\n" + new_around)}
+    old_words = {t.lower() for t in _tokens(old_line + "\n" + old_around)}
     o, n = _changed_span(old_line, new_line)
-    if o and n and o != n:
-        out.append((o, n))
     ot, nt = _tokens(o), _tokens(n)
+    if o and n and o != n and not _word_re(o).search(n) and not (ot and all(t.lower() in new_words for t in ot)):
+        out.append((o, n))
+    pairs = []
     sm = difflib.SequenceMatcher(None, [t.lower() for t in ot], [t.lower() for t in nt], autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op == "replace" and i2 - i1 == j2 - j1:
             for a, b in zip(ot[i1:i2], nt[j1:j2]):
-                if a.lower() != b.lower() and (a, b) not in out:
-                    out.append((a, b))
-    return out
+                if a.lower() != b.lower() and a.lower() not in new_words and b.lower() not in old_words:
+                    pairs.append((a, b))
+    renames = [(a, b) for a, b in pairs
+               if _code_rename(a, b, old_line, new_line) or _code_line(a, b, old_line, new_line)]
+    if renames:
+        renamed = old_line
+        for a, b in renames:
+            renamed = _identifier_re(a).sub(lambda m: b, renamed)
+        if renamed != new_line:
+            return [], True  # renamed and changed more: no draft (Anish, 2026-12-07)
+    out += [p for p in pairs if p not in out]
+    return out, False
+
+
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*")
+# Punctuation a swap may never bring into a memory: a value doesn't come with brackets, "=", "," lists or quotes
+CODE_PUNCT = set("()[]{}=,;<>\"'`")
+
+
+def _code_like(token: str, *lines: str, dotted: bool = True) -> bool:
+    """Whether a word from a line is code, not a value or plain English: it has "_" or inner capitals (rel_inside,
+    LinkGone), is a dotted name (server.confirm; only when `dotted`), or is called in the line (inside(...)).
+    Known names (MySQL) aren't code."""
+    if token.lower() in NAMES or not (IDENTIFIER.fullmatch(token) or DOTTED.fullmatch(token)):
+        return False
+    if "_" in token or (dotted and DOTTED.fullmatch(token)) or re.search(r"[a-z][A-Z]", token):
+        return True
+    return any(re.search(r"(?<![A-Za-z0-9_])" + re.escape(token) + r"\s*\(", line) for line in lines)
+
+
+def _code_rename(old: str, new: str, *lines: str) -> bool:
+    """Whether old -> new renames code. A dotted new name alone doesn't make it one: a plain word that becomes a
+    host or file name ("localhost" -> "db.internal") is a value change, swapped in prose too."""
+    return _code_like(old, *lines) or _code_like(new, *lines, dotted=False)
+
+
+CODE_LINE = re.compile(r"^\s*(?:(?:async\s+)?def|class)\s+[A-Za-z_]|^\s*(?:import\s+[A-Za-z_]|from\s+[\w.]+\s+import\s)")
+
+
+def _code_line(old: str, new: str, old_line: str, new_line: str) -> bool:
+    """Whether old -> new comes from code that names things, so it's a code rename whatever the words look like: a
+    def or class line, an import, or a type annotation of the swapped name ("p: Path" inside a call's brackets,
+    "-> Path", "x: Path = …", "List[Path]"). A YAML or config line ("image: postgres:16") isn't one."""
+    if CODE_LINE.match(old_line) or CODE_LINE.match(new_line):
+        return True
+    return _annotated(old, old_line) or _annotated(new, new_line)
+
+
+def _annotated(token: str, line: str) -> bool:
+    t = r"(?:[\w.]+\[)*" + re.escape(token) + r"(?![\w.])"
+    return any(re.search(p, line) for p in (
+        r"->\s*" + t,                                  # a return type
+        r"\([^)]*[\w*]\s*:\s*" + t,                    # a parameter's type, inside a call's brackets
+        r"^\s*[\w.]+\s*:\s*" + t + r"[\]\s,]*=",       # a variable's type, with a value after it
+        r"[A-Za-z_][\w.]*\[[^=]*?(?<![\w.'\"])" + re.escape(token) + r"(?![\w.'\"])"))  # a type in List[…]
+
+
+def _identifier_re(word: str) -> re.Pattern:
+    """An identifier exactly as written (case counts), never part of a longer one."""
+    return re.compile(r"(?<![A-Za-z0-9_])" + re.escape(word) + r"(?![A-Za-z0-9_])")
+
+
+def _code_mention(text: str, start: int, end: int) -> bool:
+    """Whether the word at text[start:end] is written as code: anywhere in a `backtick span` ("`from guard import
+    inside`"), called (inside(...)) or dotted (guard.inside, inside.module). A dot after the word counts only when
+    a name follows it, so a sentence's full stop ("inside. Then") never does."""
+    before, after = text[start - 1:start], text[end:end + 1]
+    if after == "(" or before == "." or re.match(r"\.[A-Za-z_]", text[end:end + 2]):
+        return True
+    return any(m.start() < start and end < m.end() for m in CODE_SPAN.finditer(text))
 
 
 def _usable_swap(old: str, new: str) -> bool:
@@ -338,6 +447,8 @@ def _usable_swap(old: str, new: str) -> bool:
         return False
     if _common_swap(old, new):
         return False
+    if (set(new) & CODE_PUNCT) - set(old):
+        return False  # brings in code punctuation: "name" -> "name, is_markdown(file)" is code, not a value
     return len(old) >= 2
 
 
@@ -351,18 +462,102 @@ def _common_swap(old: str, new: str) -> bool:
     return any(side and all(t in SWAP_COMMON for t in side) for side in (ot, nt))
 
 
-def apply_swaps(text: str, swaps: List[Tuple[str, str]]) -> Tuple[str, List[Tuple[str, str]]]:
-    """Rewrites a memory with the swaps that appear in it. Returns the new text and the swaps used."""
+def apply_swaps(text: str, swaps: List[Tuple[str, str]], code=()) -> Tuple[str, List[Tuple[str, str]]]:
+    """Rewrites a memory with the swaps that appear in it. Returns the new text and the swaps used. A value swap
+    matches whatever the case and keeps the memory's capitals. A code rename (in `code`, or code by its look: see
+    _code_like) matches only the identifier exactly as written; when the old name is a plain word ("inside"), only
+    where the memory writes it as code, never in prose ("inside pytest"). Link and fingerprint text
+    ("path@<git blob hash>", "a.py#product@1a2b3c4d5e6f") is never changed."""
     used = []
     for old, new in swaps:
         if not _usable_swap(old, new):
             continue
-        pattern = _word_re(old)
-        if not pattern.search(text):
-            continue
-        text = pattern.sub(lambda m: _styled(new, m.group(0)), text)
-        used.append((old, new))
+        hit = []
+        if (old, new) in code or _code_rename(old, new):
+            pattern, plain = _identifier_re(old), PLAIN_WORD.fullmatch(old) is not None
+
+            def swap(m, seg, new=new, plain=plain):
+                if plain and not _code_mention(seg, m.start(), m.end()):
+                    return m.group(0)
+                hit.append(1)
+                return new
+        else:
+            pattern = _word_re(old)
+
+            def swap(m, seg, new=new):
+                hit.append(1)
+                return _styled(new, m.group(0))
+        def change(seg, pattern=pattern, swap=swap):
+            return pattern.sub(lambda m: swap(m, seg), seg)
+        text = "".join(s if _unclear_link(s) else _outside_links(s, change) for s in _sentences(text))
+        if hit:
+            used.append((old, new))
     return text, used
+
+
+# Link and fingerprint text in a memory: path@<hash>, path#part@<hash>, path@c1-<hex>, path@missing
+LINK_HASH = (r"@(?:<[^<>\n]{1,60}>|c1-(?:<[^<>\n]{1,60}>|[0-9a-f]{6,64})"
+             r"|[0-9a-f]{6,64}(?![A-Za-z0-9_])|missing(?![A-Za-z0-9_]))")
+LINK_TEXT = re.compile(r"[^\s`'\"(),;@]+" + LINK_HASH)
+CODE_SPAN = re.compile(r"`[^`\n]*`")
+LINK_WORDS_BACK = 6  # how many space-separated words a link's path or part name may reach back over, unquoted
+_PATH_WORDS = re.compile(r"((?:[^\s`'\"(),;@]+ ){1,%d})$" % LINK_WORDS_BACK)
+
+
+def _link_spans(text: str) -> List[Tuple[int, int]]:
+    """Where link and fingerprint text is in a memory, as (start, end), sorted and not overlapping:
+    - a whole `backtick span` that holds an @hash form ("`docs/My Guide.md@<hash>`", "`plan.docx#Pricing
+      details@c1-…`");
+    - outside backticks, a path@hash (LINK_TEXT), reaching back over spaces to the farthest of the
+      LINK_WORDS_BACK words before it that holds "/" or "#" ("docs/My Guide.md@…", "plan.docx#Pricing details@…").
+      The limit: an unquoted path with spaces and no "/" or "#" before them ("My Guide.md@…") is protected only from
+      its last word; quoted in backticks, it's protected whole."""
+    spans = [m.span() for m in CODE_SPAN.finditer(text) if re.search(LINK_HASH, m.group(0))]
+    for m in LINK_TEXT.finditer(text):
+        start = m.start()
+        if any(a <= start < b for a, b in spans):
+            continue
+        back = _PATH_WORDS.search(text[:start])
+        if back:
+            at = back.start(1)
+            for w in re.finditer(r"[^ ]+", back.group(1)):
+                if "/" in w.group(0) or "#" in w.group(0):
+                    start = at + w.start()
+                    break
+        spans.append((start, m.end()))
+    out = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(b, out[-1][1]))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _unclear_link(sentence: str) -> bool:
+    """Whether a sentence holds a link form outside backticks: anything ending in @<hash>, @c1-…, @<40 hex> or
+    @missing ("Read Q3 Reports/budget.xlsx#Q1@c1-…", "see setup.md@…"). Where such a link starts can't be told (a
+    folder or file name may have spaces or brackets), so no swap of any kind is made in that sentence (Anish, round
+    4). A link in backticks is clear: it's protected whole, and the rest of its sentence still swaps."""
+    return re.search(LINK_HASH, CODE_SPAN.sub(" ", sentence)) is not None
+
+
+def _outside_links(text: str, change) -> str:
+    """change(piece) on each piece of text between link texts (_link_spans); the links stay exactly as they are."""
+    out, at = [], 0
+    for a, b in _link_spans(text):
+        out += [change(text[at:a]), text[a:b]]
+        at = b
+    return "".join(out + [change(text[at:])])
+
+
+def _without_links(text: str) -> str:
+    """The text with each link text replaced by a space, for counting words outside them."""
+    out, at = [], 0
+    for a, b in _link_spans(text):
+        out += [text[at:a], " "]
+        at = b
+    return "".join(out + [text[at:]])
 
 
 def _related(line: str, key_words: set) -> bool:
@@ -373,6 +568,8 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
     """A draft for a stale memory, worked out from what changed in its linked files, or None when the change
     needs judgment (then the AI tool can propose one)."""
     text = memory["text"]
+    if _unclear_link(text):
+        return None  # a link form outside backticks anywhere in the memory: no rules draft at all (Anish, round 4)
     links = _file_links(root, memory.get("files", ""))
     if not links:
         return None
@@ -416,6 +613,8 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
                     return None  # the part was renamed or removed: needs judgment (change_evidence names it)
             if old_body is not None and new_body is not None and old_body != new_body:
                 verdict = _compare(old_body, new_body, new_text, key_words, path)
+                if verdict["unsure"]:
+                    return None  # a line about this memory renames code and changes more: needs judgment
                 new_text, undecided, touched = verdict["text"], undecided or verdict["undecided"], touched or verdict["touched"]
                 swaps_used += verdict["swaps"]
                 evidence += verdict["evidence"]
@@ -433,6 +632,8 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
         if gone:
             return None  # the part was renamed or removed: needs judgment (change_evidence names it)
         verdict = _compare(old_body, new_body, new_text, key_words, path)
+        if verdict["unsure"]:
+            return None  # a line about this memory renames code and changes more: needs judgment
         new_text, undecided, touched = verdict["text"], undecided or verdict["undecided"], touched or verdict["touched"]
         swaps_used += verdict["swaps"]
         evidence += verdict["evidence"]
@@ -467,9 +668,10 @@ def _part_versions(root: Path, link: str, old_body: str, new_body: str, path: st
 
 
 def _compare(old_body: str, new_body: str, text: str, key_words: set, path: str) -> dict:
-    pairs, removed, added = _line_pairs(old_body.splitlines(), new_body.splitlines())
-    swaps, related, evidence, value_lines = [], False, [], []
-    for o, n in pairs:
+    around = []
+    pairs, removed, added = _line_pairs(old_body.splitlines(), new_body.splitlines(), around)
+    swaps, related, evidence, value_lines, code, unsure = [], False, [], [], set(), False
+    for (o, n), (old_block, new_block) in zip(pairs, around):
         if COMMENT.match(o) and COMMENT.match(n):
             continue
         if o.strip() == n.strip():
@@ -486,7 +688,10 @@ def _compare(old_body: str, new_body: str, text: str, key_words: set, path: str)
             if values_only:
                 value_lines.append((o, n))
             else:
-                swaps += swaps_for(o, n)
+                line_swaps, line_unsure = _line_swaps(o, n, old_block, new_block)
+                swaps += line_swaps
+                code |= {(a, b) for a, b in line_swaps if _code_rename(a, b, o, n) or _code_line(a, b, o, n)}
+                unsure |= line_unsure
             evidence.append({"kind": "diff", "label": path, "detail": f"- {o.strip()}\n+ {n.strip()}"})
     for line, sign in [(l, "-") for l in removed] + [(l, "+") for l in added]:
         if not line.strip() or COMMENT.match(line):
@@ -494,7 +699,7 @@ def _compare(old_body: str, new_body: str, text: str, key_words: set, path: str)
         if _related(line, key_words):
             related = True
             evidence.append({"kind": "diff", "label": path, "detail": f"{sign} {line.strip()}"})
-    new_text, used = apply_swaps(text, swaps)
+    new_text, used = apply_swaps(text, swaps, code)
     unexplained_value = False
     for o, n in value_lines:
         new_text, value_used = _apply_value_swap(new_text, o, n)
@@ -505,7 +710,7 @@ def _compare(old_body: str, new_body: str, text: str, key_words: set, path: str)
     explained = (bool(used) and not unexplained_value
                  and not removed_or_added_related(removed, added, key_words))
     return {"text": new_text, "swaps": used, "touched": related, "evidence": evidence[:6],
-            "undecided": related and not explained}
+            "undecided": related and not explained, "unsure": unsure}
 
 
 VALUE_WORDS = {"true", "false", "yes", "no", "none", "null"}
@@ -533,11 +738,13 @@ def _apply_value_swap(text: str, old_line: str, new_line: str) -> Tuple[str, Lis
             continue
         old_re, new_re = _word_re(a), _word_re(b)
         parts = _sentences(text)
-        hits = [i for i, s in enumerate(parts) if _related(s, line_words) and old_re.search(s)]
-        if not hits or any(len(old_re.findall(parts[i])) != 1 or new_re.search(parts[i]) for i in hits):
+        bare = [_without_links(s) for s in parts]  # link text never counts, and is never changed
+        hits = [i for i, s in enumerate(bare)
+                if _related(s, line_words) and old_re.search(s) and not _unclear_link(parts[i])]
+        if not hits or any(len(old_re.findall(bare[i])) != 1 or new_re.search(bare[i]) for i in hits):
             continue
         for i in hits:
-            parts[i] = old_re.sub(lambda m: _styled(b, m.group(0)), parts[i])
+            parts[i] = _outside_links(parts[i], lambda seg: old_re.sub(lambda m: _styled(b, m.group(0)), seg))
         return "".join(parts), [(a, b)]
     return text, []
 
@@ -555,7 +762,7 @@ def change_evidence(memory: dict, root: Path, limit: int = 8) -> List[dict]:
             moved = find_move(root, path, saved)
             out.append({"kind": "file", "label": f"{path} moved to {moved}" if moved else f"{path} was deleted", "detail": ""})
             if moved and _binary_changed(root, moved, saved):
-                out.append({"kind": "file", "label": f"{moved} changed ({BINARY_NOTE})", "detail": ""})
+                out.append({"kind": "file", "label": _not_compared(link, path, moved), "detail": ""})
                 continue
             moved_now = current_version(root, moved) if moved else None
             if old is not None and moved_now is not None:
@@ -563,7 +770,7 @@ def change_evidence(memory: dict, root: Path, limit: int = 8) -> List[dict]:
                 out += [gone] if gone else []
             continue
         if _binary_changed(root, path, saved):
-            out.append({"kind": "file", "label": f"{path} changed ({BINARY_NOTE})", "detail": ""})
+            out.append({"kind": "file", "label": _not_compared(link, path), "detail": ""})
             continue
         if old is None or now is None or old == now:
             continue
@@ -593,9 +800,25 @@ def _dedupe(items):
 def _draft(memory: dict, kind: str, text: str, reason: str, files: List[str], root: Path,
            evidence: List[dict], by: str = "rules", warnings: Optional[List[str]] = None) -> dict:
     paths = sorted(set(files) | {p for p, _ in _links(memory.get("files", ""))})
-    return {"memory_id": memory["id"], "kind": kind, "text": " ".join(text.split()), "reason": reason,
-            "files": _dedupe(files), "file_hashes": server.content_hashes(paths, root), "evidence": evidence,
-            "by": by, "warnings": warnings or [], "created_at": int(time.time() * 1000)}
+    draft = {"memory_id": memory["id"], "kind": kind, "text": " ".join(text.split()), "reason": reason,
+             "files": _dedupe(files), "file_hashes": server.content_hashes(paths, root), "evidence": evidence,
+             "by": by, "warnings": warnings or [], "created_at": int(time.time() * 1000)}
+    if by == "rules":
+        draft["rules_version"] = RULES_VERSION
+    return draft
+
+
+# The version of the rules a rules draft was made with. Raise it when the rules change what they draft: each stored
+# rules draft from an older version (one without it is version 1) is then drafted again once, even if its files
+# didn't change. Drafts from AI tools and dismissed ones are never redone for it.
+# 2: no swap from a line that only added something, no code renames in prose, link text left alone (2026-12-07).
+RULES_VERSION = 2
+
+
+def _old_rules(draft: dict) -> bool:
+    """A rules draft made by an older version of the rules (RULES_VERSION)."""
+    return (draft.get("by") == "rules" and not draft.get("dismissed")
+            and draft.get("rules_version", 1) < RULES_VERSION)
 
 
 # ---------- keeping drafts up to date ----------
@@ -616,7 +839,8 @@ def drift_message(draft: dict) -> str:
 
 def refresh(project: str, root: Optional[Path]) -> Dict[str, dict]:
     """Drafts for this project's stale memories: drops drafts whose memory was settled some other way, redoes
-    rule drafts whose files changed again, and drafts any new stale memory the rules can handle. Returns the
+    rule drafts whose files changed again or that older rules made (RULES_VERSION), and drafts any new stale
+    memory the rules can handle. Returns the
     current drafts. Does nothing when Mender is off. In a folder that isn't in a git repo the rules draft
     nothing (they compare the saved version of each file from git history); AI tools' drafts are kept."""
     if not enabled():
@@ -638,8 +862,8 @@ def refresh(project: str, root: Optional[Path]) -> Dict[str, dict]:
                     continue  # you dismissed this one and nothing changed since
                 del drafts[mid]
             existing = drafts.get(mid)
-            if existing and not drifted(existing, root):
-                continue  # still matches the files
+            if existing and not drifted(existing, root) and not _old_rules(existing):
+                continue  # still matches the files (and, for a rules draft, today's rules made it)
             if not needs_decision(memory):
                 continue
             new = draft_with_rules(personal_as_memory(root, memory), root)
@@ -772,7 +996,8 @@ def _refuse_gone_parts(files: List[str], root: Path) -> None:
     gone = [f for f in parts if now[f] == "missing"]
     if gone:
         from . import team
-        what = " and ".join(f"`{team.split_link(root, f)[1]}` is no longer in {_file_of(root, f)}" for f in gone)
+        what = " and ".join(f"{team.part_words(*team.split_link(root, f))} is no longer in {_file_of(root, f)}"
+                            for f in gone)
         raise Refused(409, f"{what}, so this can't be confirmed or reworded as is. Retire it.")
 
 
@@ -975,7 +1200,7 @@ def describe_stale(project: str, root: Optional[Path], limit: int = 10) -> str:
                     moved = find_move(root, path, saved)
                     lines.append(f"  {path}: deleted" + (f" (looks moved to {moved})" if moved else ""))
                 elif _binary_changed(root, path, saved):
-                    lines.append(f"  {path} changed ({BINARY_NOTE}): read it as it is now.")
+                    lines.append(f"  {_not_compared(link, path)}: read it as it is now.")
                 elif old is None:
                     lines.append(f"  {_label(root, link)}: changed; the saved version isn't in git, so read the file "
                                  f"as it is now.")
@@ -1131,8 +1356,8 @@ def refresh_team(project: str, root: Optional[Path]) -> Dict[str, dict]:
         existing = drafts.get(tid)
         if existing and existing.get("dismissed") and not drifted(existing, root):
             continue
-        if existing and not existing.get("dismissed") and not drifted(existing, root):
-            continue  # still matches the files
+        if existing and not existing.get("dismissed") and not drifted(existing, root) and not _old_rules(existing):
+            continue  # still matches the files (and, for a rules draft, today's rules made it)
         new = draft_with_rules(team_as_memory(root, mem), root)
         if new and new.get("kind") == "replace" and team.scan_secrets(new.get("text", "")):
             new = None  # the new value from the file looks like a key or password: never offer it for the repo
@@ -1254,7 +1479,7 @@ def describe_team_stale(project: str, root: Optional[Path], limit: int = 10) -> 
             if now is None and not (root / path).exists():
                 lines.append(f"  {path}: deleted or moved")
             elif _binary_changed(root, path, saved):
-                lines.append(f"  {path} changed ({BINARY_NOTE}): read it as it is now.")
+                lines.append(f"  {_not_compared(link, path)}: read it as it is now.")
             elif old is None:
                 lines.append(f"  {path}: changed; the confirmed version isn't in git history, so read the file as it is now.")
             elif now is not None and old != now:
