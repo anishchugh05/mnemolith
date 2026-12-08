@@ -31,3 +31,30 @@ jobs:
       - name: Run the tests
         # --frozen: exactly the versions in uv.lock. pytest isn't a dependency of the package, so it's added here.
         run: uv run --frozen --python ${{ matrix.python }} --with pytest python -m pytest tests -q
+
+  # The same tests on Windows, which the desktop app targets. Python 3.12 only (the one the installer uses). A test
+  # that needs something POSIX (ps, signals, symlink rights, shell scripts) skips itself there, with its reason.
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      # the engine tests start the real engine, which needs Java 11 or newer
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Run the tests
+        run: uv run --frozen --python 3.12 --with pytest python -m pytest tests -q
+
+      - name: Run the engine tests
+        # still runs when the step above failed, so both results show up; the job fails if either does
+        if: ${{ !cancelled() }}
+        # -m engine runs only the tests that start a real engine (they skip themselves without the engine jar)
+        run: uv run --frozen --python 3.12 --with pytest python -m pytest tests -q -m engine

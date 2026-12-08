@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from . import config, server
+from . import config, gitutil, hints, server
 
 SETTINGS_FILE = config.SETTINGS_FILE
 DRAFTS_KEY = "mnemolith:mender:"  # mnemolith:mender:<project> -> JSON {memory id: draft}
@@ -158,8 +158,8 @@ def needs_decision(memory: dict) -> bool:
 
 def _git(root: Path, *args: str, stdin: Optional[str] = None) -> Optional[str]:
     try:
-        r = subprocess.run(["git", *args], cwd=root, input=stdin, capture_output=True, text=True,
-                           timeout=10, encoding="utf-8", errors="replace")
+        r = gitutil.run(root, *args, input=stdin, capture_output=True, text=True,
+                        timeout=10, encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -969,8 +969,7 @@ def propose(memory_id: str, new_text: str, reason: str, still_true: bool, by: st
                        paths, root, evidence, by=by, warnings=ground(rules, text, reason, root))
     put_draft(memory["project"], draft)
     note = f" Unverified: {' '.join(draft['warnings'])}" if draft["warnings"] else ""
-    return (f"Draft saved for {memory_id}. Nothing changes until the user approves it in the dashboard "
-            f"(`mnemolith ui`), so tell them it's waiting.{note}")
+    return hints.draft_saved(memory_id, note)
 
 
 # ---------- approving ----------
@@ -1249,7 +1248,7 @@ def _history_blobs(root: Path, path: str):
         return
     asks = "".join(f"{c}:{path}\n" for c in commits).encode()
     try:
-        r = subprocess.run(["git", "cat-file", "--batch"], cwd=root, input=asks, capture_output=True, timeout=20)
+        r = gitutil.run(root, "cat-file", "--batch", input=asks, capture_output=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return
     out, i = r.stdout, 0
@@ -1401,8 +1400,7 @@ def propose_team(project: str, memory_id: str, new_text: str, reason: str, still
     drafts[mem.id] = draft
     save_team_drafts(project, drafts)
     note = f" Unverified: {' '.join(draft['warnings'])}" if draft["warnings"] else ""
-    return (f"Draft saved for {mem.id}. Nothing changes until the user approves it in the dashboard (`mnemolith ui`), "
-            f"and then it's a change to the memory's file for them to commit, so tell them it's waiting.{note}")
+    return hints.team_draft_saved(mem.id, note)
 
 
 def approve_team(project: str, memory_id: str, root: Optional[Path], text: Optional[str] = None) -> dict:
@@ -1489,5 +1487,4 @@ def describe_team_stale(project: str, root: Optional[Path], limit: int = 10) -> 
                 lines.append(f"  {path} changed:\n{body}" + ("\n    ..." if len(diff) > 42 else ""))
         out.append("\n".join(lines))
     return ("Team memories (shared with everyone on this repo) flagged as possibly outdated. Draft fixes the same way, "
-            "with propose_fix and their team: id. An approved fix becomes a change to the memory's file that the "
-            "user commits.\n\n" + "\n\n".join(out))
+            "with propose_fix and their team: id. " + hints.team_fix_becomes() + "\n\n" + "\n\n".join(out))

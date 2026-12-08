@@ -14,7 +14,7 @@ from typing import Optional, Tuple
 
 import redis
 
-from . import config
+from . import __version__, config, hints
 
 JAR = Path(__file__).resolve().parent / "engine" / "mnemolith-engine.jar"
 MIN_JAVA = 11
@@ -34,8 +34,7 @@ def java_install_hint() -> str:
         how = "winget install EclipseAdoptium.Temurin.21.JRE   (or download it from https://adoptium.net)"
     else:
         how = "sudo apt install openjdk-21-jre-headless   (or your distro's equivalent, or https://adoptium.net)"
-    return (f"Run `mnemolith setup` and it downloads a private copy of Java for you, "
-            f"or install Java {MIN_JAVA}+ yourself:\n    {how}")
+    return hints.java_missing(MIN_JAVA, how)
 
 
 def _java_version(java: str) -> Optional[int]:
@@ -52,18 +51,50 @@ def _java_version(java: str) -> Optional[int]:
     return major
 
 
+# macOS ships /usr/bin/java whether or not Java is installed. With no JDK it can't run anything, and it likely shows
+# Apple's "install Java" dialog, like the /usr/bin/git stub does (gitutil). So on a Mac it is never run: the JDKs it
+# would pick from are found by looking for their files instead, which starts no process.
+MAC_JAVA_STUB = "/usr/bin/java"
+MAC_JDK_FOLDERS = (Path("/Library/Java/JavaVirtualMachines"), Path.home() / "Library" / "Java" / "JavaVirtualMachines")
+
+
+def _mac_stub(java: str) -> bool:
+    """Whether this java is Apple's /usr/bin/java stub, as given or where its links lead."""
+    return MAC_JAVA_STUB in (java, os.path.realpath(java))
+
+
+def mac_jdks() -> list:
+    """The java programs of the JDKs installed in macOS's standard places, newest-named first. A file check only."""
+    found = []
+    for folder in MAC_JDK_FOLDERS:
+        try:
+            homes = sorted(folder.glob("*/Contents/Home/bin/java"), reverse=True)
+        except OSError:
+            continue
+        found += [str(java) for java in homes if java.is_file()]
+    return found
+
+
 def find_java() -> Tuple[str, int]:
     """(path to a working java, its major version). Raises EngineError if there's no usable Java.
     Prefers the computer's own Java; falls back to the private copy `setup` downloads when there isn't one.
-    Runs `java -version` rather than trusting the PATH: macOS ships a /usr/bin/java stub that only
-    says "Unable to locate a Java Runtime"."""
+    Runs `java -version` rather than trusting the PATH. JAVA_HOME's java comes first, as it is. On a Mac the
+    /usr/bin/java stub (see MAC_JAVA_STUB) is never run, even when JAVA_HOME or PATH lead to it: the installed JDKs'
+    own java programs are used instead, or the private copy."""
     from .javart import private_java
     candidates = []
     if not os.environ.get("MNEMOLITH_IGNORE_SYSTEM_JAVA"):  # testing only: act as if this computer had no Java
         if os.environ.get("JAVA_HOME"):
-            candidates.append(str(Path(os.environ["JAVA_HOME"]) / "bin" / ("java.exe" if os.name == "nt" else "java")))
-        if shutil.which("java"):
-            candidates.append(shutil.which("java"))
+            home_java = str(Path(os.environ["JAVA_HOME"]) / "bin" / ("java.exe" if os.name == "nt" else "java"))
+            if not (sys.platform == "darwin" and _mac_stub(home_java)):  # e.g. JAVA_HOME=/usr on a Mac
+                candidates.append(home_java)
+        on_path = shutil.which("java")
+        if sys.platform == "darwin":
+            if on_path and not _mac_stub(on_path):
+                candidates.append(on_path)
+            candidates += mac_jdks()  # instead of the stub, which may ask to install Java when there's none
+        elif on_path:
+            candidates.append(on_path)
     private = private_java()
     if private:
         candidates.append(str(private))
@@ -141,9 +172,7 @@ def probe() -> Optional[str]:
 
 
 def port_taken_message() -> str:
-    return (f"Port {config.PORT} is already used by another program (maybe a real Redis). "
-            f"Pick a different port for Mnemolith: set MNEMOLITH_PORT (e.g. export MNEMOLITH_PORT={config.PORT + 10}), "
-            f"then run `mnemolith setup` again so your AI tools use it too.")
+    return hints.port_taken(config.PORT)
 
 
 # ---------- starting and stopping ----------
@@ -207,29 +236,153 @@ def jar_fingerprint() -> str:
     return _fingerprint
 
 
-def needs_upgrade() -> bool:
-    """True if the engine we started earlier came from a different engine file than this install's
-    (e.g. after `uv tool upgrade mnemolith`). Engines we didn't start are left alone."""
+# The version rule, for when two installs of different versions share one engine (say a command-line install and
+# the Claude Desktop extension): the newer one wins, and nobody restarts the engine automatically to go older.
+# The stamp file says which version and engine file the running engine was started from: "<version> <fingerprint>".
+# Versions up to 0.4.5 wrote only the fingerprint; such a stamp counts as older than any stamp with a version.
+
+# A version as PEP 440 writes it: [N!]N(.N)*[{a|b|rc}N][.postN][.devN][+local], with the spellings PEP 440 accepts
+# for the same thing (alpha, beta, c, pre, preview, rev, r, "-N" for a post release).
+_VERSION = re.compile(r"""
+    v?
+    (?:(?P<epoch>\d+)!)?
+    (?P<release>\d+(?:\.\d+)*)
+    (?:[-_.]?(?P<pre>a|alpha|b|beta|c|rc|pre|preview)[-_.]?(?P<pre_n>\d*))?
+    (?:-(?P<post_implicit>\d+)|[-_.]?(?P<post>post|rev|r)[-_.]?(?P<post_n>\d*))?
+    (?:[-_.]?(?P<dev>dev)[-_.]?(?P<dev_n>\d*))?
+    (?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?
+""", re.VERBOSE)
+_PRE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}
+_LAST = sys.maxsize  # sorts after any real number
+
+
+def version_key(version: Optional[str]) -> tuple:
+    """Sorts versions the way PEP 440 (and pip) does, without the packaging library:
+    0.5.0.dev1 < 0.5.0a1 < 0.5.0a2 < 0.5.0b1 < 0.5.0rc1.dev1 < 0.5.0rc1 < 0.5 == 0.5.0 < 0.5.0.post1 < 0.10.
+    A local part (+abc) is ignored. No version, or one that can't be read, sorts before every real one."""
+    match = _VERSION.fullmatch((version or "").strip().lower())
+    if not match:
+        return (0,)
+    release = [int(n) for n in match.group("release").split(".")]
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()  # 0.5 and 0.5.0 are the same version
+    post_n = match.group("post_implicit") or match.group("post_n")
+    has_post = match.group("post_implicit") is not None or match.group("post") is not None
+    has_dev = match.group("dev") is not None
+    if match.group("pre"):
+        pre = (_PRE_RANK[match.group("pre")], int(match.group("pre_n") or 0))
+    elif has_dev and not has_post:
+        pre = (-1, 0)  # 0.5.0.dev1 comes before 0.5.0a1
+    else:
+        pre = (_LAST, 0)  # a final release (or its post releases) comes after its pre-releases
+    post = int(post_n or 0) if has_post else -1
+    dev = int(match.group("dev_n") or 0) if has_dev else _LAST
+    return (1, int(match.group("epoch") or 0), tuple(release), pre, post, dev)
+
+
+def read_stamp() -> Tuple[Optional[str], str]:
+    """(version, fingerprint) of the engine we started last. (None, fingerprint) for a stamp written before stamps
+    had a version, (None, "") when there's no stamp. Never raises."""
+    try:
+        parts = config.STAMP_FILE.read_text(errors="replace").split()
+    except OSError:
+        return None, ""
+    if not parts:
+        return None, ""
+    if len(parts) == 1:
+        return None, parts[0]
+    return parts[0], parts[-1]
+
+
+def stamp() -> str:
+    return f"{__version__} {jar_fingerprint()}"
+
+
+def needs_upgrade(explicit: bool = False) -> bool:
+    """True if the engine we started earlier should be restarted on this install's engine file.
+    Automatically (explicit=False: an AI tool's session or the dashboard) only when this install is a newer version
+    than the one that started it, e.g. after `uv tool upgrade mnemolith`. explicit=True (`mnemolith start` or
+    `setup`) also when it's the same version with a different engine file (a development build). Never to go to an
+    older version: an engine from a newer install stays. Engines we didn't start are left alone."""
     if running_pid() is None:
         return False
+    version, fingerprint = read_stamp()
+    if fingerprint == jar_fingerprint():
+        return False
+    ours, theirs = version_key(__version__), version_key(version)
+    return ours > theirs or (explicit and ours == theirs)
+
+
+def newer_engine() -> Optional[str]:
+    """The version of the running engine we started, when it's newer than this install; otherwise None."""
+    if running_pid() is None:
+        return None
+    version, fingerprint = read_stamp()
+    if fingerprint != jar_fingerprint() and version_key(version) > version_key(__version__):
+        return version
+    return None
+
+
+# Seeing an older install restart the engine again soon after this version replaced its engine means the two keep
+# taking turns: 0.4.5 and earlier restart any engine whose stamp differs from their own, whichever is newer.
+FLIP_WINDOW = 30 * 60  # seconds
+FLIP_SHOWN_FOR = 24 * 60 * 60  # how long after the last turn the AI keeps being told (once per session)
+
+
+def _upgrade_file() -> Path:
+    return config.HOME / "engine.upgraded"  # "<time> <stamp>" of the last time a newer install replaced the engine
+
+
+def _flip_file() -> Path:
+    return config.HOME / "engine.flip"  # the time an older install was last seen restarting the engine again
+
+
+def _note_upgrade(now: Optional[float] = None) -> bool:
+    """Records that this install just replaced an engine from an older one. True if this same version and engine
+    file had already replaced one within FLIP_WINDOW, i.e. an older install restarted the engine since."""
+    now = time.time() if now is None else now
+    flipped = False
     try:
-        stamp = config.STAMP_FILE.read_text().strip()
+        when, *was = _upgrade_file().read_text().split()
+        flipped = 0 <= now - float(when) < FLIP_WINDOW and " ".join(was) == stamp()
+    except (OSError, ValueError):
+        pass
+    try:
+        _upgrade_file().write_text(f"{now} {stamp()}")
+        if flipped:
+            _flip_file().write_text(str(now))
     except OSError:
-        stamp = ""  # started by a version from before stamps existed
-    return stamp != jar_fingerprint()
+        pass
+    return flipped
 
 
-def start(wait: float = 60) -> str:
+def flipping(now: Optional[float] = None) -> bool:
+    """Whether an older install was seen taking the engine back recently (see _note_upgrade). Never raises."""
+    now = time.time() if now is None else now
+    try:
+        return 0 <= now - float(_flip_file().read_text().strip()) < FLIP_SHOWN_FOR
+    except (OSError, ValueError):
+        return False
+
+
+def _already_running() -> str:
+    newer = newer_engine()
+    return f"Engine already running on {config.HOST}:{config.PORT}." + (
+        " " + hints.newer_engine(newer, __version__) if newer else "")
+
+
+def start(wait: float = 60, explicit: bool = False) -> str:
     """Starts the engine in the background (if it isn't already running) and waits until it answers.
     If the running engine is from an older install, restarts it on the new one (no data is lost:
-    every acknowledged write is already on disk)."""
+    every acknowledged write is already on disk). explicit: the person asked for it (`mnemolith start` or `setup`),
+    which also restarts an engine of the same version from another engine file (see needs_upgrade)."""
     from . import legacy
     moved = legacy.migrate_home()  # first start after the rename from Aether Cache
     if moved:
         print(moved, file=sys.stderr, flush=True)
     state = probe()
-    if state == "ours" and not needs_upgrade():
-        return f"Engine already running on {config.HOST}:{config.PORT}."
+    if state == "ours" and not needs_upgrade(explicit):
+        return _already_running()
     if state == "other":
         raise EngineError(port_taken_message())
     if config.HOST not in ("127.0.0.1", "localhost", "::1"):
@@ -238,12 +391,13 @@ def start(wait: float = 60) -> str:
     if not JAR.is_file():
         raise EngineError(f"The engine file is missing ({JAR}). Reinstall Mnemolith.")
 
-    upgraded = False
+    upgraded = from_older = False
     with _start_lock():
         state = probe()  # another session may have started it while we waited for the lock
         if state == "ours":
-            if not needs_upgrade():
-                return f"Engine already running on {config.HOST}:{config.PORT}."
+            if not needs_upgrade(explicit):
+                return _already_running()
+            from_older = version_key(__version__) > version_key(read_stamp()[0])
             stop()
             upgraded = True
         if state == "other":
@@ -277,9 +431,11 @@ def start(wait: float = 60) -> str:
                                   + _log_tail())
             state = probe()
             if state == "ours":
-                config.STAMP_FILE.write_text(jar_fingerprint())
+                config.STAMP_FILE.write_text(stamp())
                 started = (f"Engine {'updated and restarted' if upgraded else 'started'} on {config.HOST}:{config.PORT} "
                            f"(data in {config.DATA_DIR}).")
+                if from_older and _note_upgrade():
+                    started += "\n" + hints.engine_flip()
                 return f"{note}\n{started}" if note else started
             if state == "other":
                 process.terminate()
@@ -314,6 +470,9 @@ def _java_or_download() -> str:
 
 
 def ensure_running() -> None:
+    """Starts the engine if it isn't running, or restarts it if it came from an older version (never to go older,
+    and never only because the engine file differs: see needs_upgrade). Writes nothing to stdout, which carries the
+    MCP protocol when the server calls this."""
     if probe() != "ours" or needs_upgrade():
         start()
 

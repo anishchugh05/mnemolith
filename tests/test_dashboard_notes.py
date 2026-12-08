@@ -157,6 +157,18 @@ def engine(monkeypatch):
     return e
 
 
+def need_symlinks(folder):
+    """Skip the test where this system can't make symlinks (Windows without the right to)."""
+    try:
+        (folder / "probe-target").mkdir(exist_ok=True)
+        os.symlink(folder / "probe-target", folder / "probe-link", target_is_directory=True)
+    except OSError:
+        pytest.skip("this system can't make symlinks")
+    finally:
+        (folder / "probe-link").unlink(missing_ok=True)
+        (folder / "probe-target").rmdir()
+
+
 @pytest.fixture
 def budget(tmp_path, monkeypatch):
     """A plain folder (no git) added as project "budget", next to a folder outside it. The dashboard process runs in
@@ -174,8 +186,11 @@ def budget(tmp_path, monkeypatch):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.txt").write_text("def leaked():\n    pass\n")
-    os.symlink(outside / "secret.txt", root / "leak.txt")
-    os.symlink(outside, root / "out")
+    try:
+        os.symlink(outside / "secret.txt", root / "leak.txt")
+        os.symlink(outside, root / "out")
+    except OSError:  # Windows without the right to make symlinks: the listing has nothing to leave out
+        pass
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
@@ -462,6 +477,7 @@ def test_api_files_lists_only_files_inside_the_project_folder(budget, engine):
 
 
 def test_api_files_leaves_out_a_tracked_symlink_that_leads_outside(tmp_path, engine, monkeypatch):
+    need_symlinks(tmp_path)
     root = tmp_path / "shop"
     root.mkdir()
     (tmp_path / "secret.txt").write_text("outside")
@@ -708,6 +724,7 @@ def test_env_and_git_are_refused_whatever_the_case(budget, engine, path):
 
 
 def test_a_symlink_to_an_env_file_or_into_git_is_refused(budget, engine):
+    need_symlinks(budget)
     (budget / ".env").write_text("DEBUG=1\n")
     (budget / ".git").mkdir()
     (budget / ".git" / "config").write_text("[core]\n")

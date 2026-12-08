@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from . import server
+from . import gitutil, server
 
 # Where people usually keep code. Only these are searched, a few levels deep, and only when asked.
 SEARCH_ROOTS = ["Desktop", "Documents", "Projects", "projects", "Developer", "dev", "code", "Code", "src",
@@ -31,17 +31,13 @@ class RepoError(Exception):
 
 def git_top(path: Path) -> Optional[Path]:
     """The repo's top folder if path is inside a git repo, else None."""
-    try:
-        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path, capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+    return gitutil.repo_top(path)
 
 
 def github_remote(path: Path) -> Optional[str]:
     """"owner/repo" if the repo's origin is on GitHub (read from local git config, no network), else None."""
     try:
-        out = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=path, capture_output=True, text=True, timeout=5)
+        out = gitutil.run(path, "config", "--get", "remote.origin.url", capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
     return github_slug(out.stdout.strip())

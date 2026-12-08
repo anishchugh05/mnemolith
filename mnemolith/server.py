@@ -8,7 +8,6 @@ Settings are environment variables; see config.py.
 import hashlib
 import os
 import re
-import subprocess
 import threading
 import time
 import uuid
@@ -18,7 +17,7 @@ from typing import List, Optional
 
 import redis
 
-from . import __version__, config, engine, legacy
+from . import __version__, config, engine, gitutil, hints, legacy
 
 try:
     from mcp.server.mcpserver import MCPServer  # mcp 2.x
@@ -66,8 +65,9 @@ def _team_at_startup() -> bool:
         start = Path(config.repo_override()).expanduser() if config.repo_override() else Path.cwd()
         if not start.is_dir():
             start = Path.cwd()
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True, timeout=5)
-        root = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else start
+        root = gitutil.repo_top(start) or start  # no git process in a plain folder (gitutil)
+        if gitutil.blocked(root):
+            return False  # a git repo, but git can't be used here: team memory is off (team.exists, team.joined)
         return str(root.resolve()) in config.team_repos() and (root / ".mnemolith" / "team").is_dir()
     except Exception:
         return False
@@ -142,8 +142,7 @@ def run(*args):
 
 
 def store_down(error: Exception) -> str:
-    return (f"Mnemolith hit a problem: {error}\nRun `mnemolith doctor` in a terminal for help, "
-            f"or tell us at {config.CONTACT_URL}")
+    return hints.store_down(error)
 
 
 def fake_embed(text: str, dim: int = 384) -> List[float]:
@@ -222,15 +221,9 @@ def workdir() -> Path:
 
 
 def git_top_of(folder: Path) -> Optional[Path]:
-    """The top folder of the git repo `folder` is in, or None (not in a repo, or no git)."""
-    try:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=folder,
-                             capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None  # git not installed, or too slow
-    if top.returncode == 0 and top.stdout.strip():
-        return Path(top.stdout.strip())
-    return None
+    """The top folder of the git repo `folder` is in, or None (not in a repo, no usable git, or too slow). Runs no
+    git in a folder with no .git above it (gitutil)."""
+    return gitutil.repo_top(folder)
 
 
 def git_toplevel() -> Optional[Path]:
@@ -875,10 +868,7 @@ def add_memory(project: str, fact: str, linked_files: str = "", source: str = ""
 
 
 # What remember says when the engine was started by an older Mnemolith and answers MEM.ADD ... REPLACES with
-# "unknown option". `mnemolith start` restarts an engine left running by another version (engine.needs_upgrade).
-OLD_ENGINE = ("Not saved: the running Mnemolith engine is older than this Mnemolith and can't save a replacement "
-              "yet; nothing was stored or retired. Tell the user to restart it: run `mnemolith start` in a terminal "
-              "(it restarts an engine left running by an older version, keeping every memory), then try again.")
+# "unknown option": hints.old_engine(). Restarting the engine on this version fixes it (engine.needs_upgrade).
 
 
 def _replace_problem(old_id: str) -> str:
@@ -1023,7 +1013,7 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
                                                   **({"replaces": replaces} if replaces else {}))
         except redis.ResponseError as e:
             if replaces and "unknown MEM.ADD option" in str(e) and "REPLACES" in str(e):
-                return OLD_ENGINE
+                return hints.old_engine()
             if replaces and str(e).startswith("REPLACES:"):  # changed since the check above, e.g. retired meanwhile
                 return (f"Not saved: {replaces} changed while saving ({str(e)[len('REPLACES: '):]}), so nothing was "
                         f"stored or retired. Check it with recall and try again.")
@@ -1139,10 +1129,7 @@ def _team_invite() -> List[str]:
     if not n:
         return []
     _NUDGED = True
-    return [f"This repo has a team memory: {n} {'memory' if n == 1 else 'memories'} the team shares for AI tools, "
-            f"which you can't see yet. Tell the user once, briefly, at a natural point: running "
-            f"`mnemolith team init` in the repo lets their AI tools use it (it only changes their own setup). "
-            f"Don't run it for them, and don't mention it again this session."]
+    return [hints.team_invite(n)]
 
 
 def _team_on_hold() -> List[str]:
@@ -1158,13 +1145,38 @@ def _team_on_hold() -> List[str]:
         return []
     if not n:
         return []
-    return [f"{n} team {'memory is' if n == 1 else 'memories are'} left out because two people changed "
-            f"{'it' if n == 1 else 'them'} and git couldn't merge the changes. Tell the user: `mnemolith team` shows "
-            f"both versions and which file to fix."]
+    return [hints.team_on_hold(n)]
 
 
 def _team_id(memory_id: str) -> bool:
     return memory_id.strip().startswith("team:")
+
+
+_GIT_NOTED = False  # recall says once per session that team memory is off without git
+
+
+def _team_off() -> str:
+    """Why a team-only action can't run here: this person uses the repo's team memory, but git can't be used on
+    this computer (team.needs_git). "" otherwise. If that can't be worked out, team memory counts as off (fail
+    closed), and the reason says so."""
+    try:
+        from . import team
+        return hints.team_needs_git() if team.needs_git(repo_root()) else ""
+    except Exception:
+        return hints.team_unchecked()
+
+
+def _team_needs_git() -> List[str]:
+    """For recall, once per session: the team memory this person uses is off, because git can't be used here, or
+    it couldn't be checked (_team_off)."""
+    global _GIT_NOTED
+    if _GIT_NOTED:
+        return []
+    off = _team_off()
+    if not off:
+        return []
+    _GIT_NOTED = True
+    return [off]
 
 
 def _in_project(memory_id: str) -> bool:
@@ -1196,7 +1208,7 @@ def recall(query: str, limit: int = 5) -> str:
                         [(mid, text) for mid, _score, text in hits])
     if not lines and not shared:
         lines = ["No current memories match this."]
-    on_hold = _team_on_hold() + _team_invite()
+    on_hold = _team_needs_git() + _team_on_hold() + _team_invite()
     if shared:  # the team's first: they were reviewed, and they're what everyone else's AI is working from
         lines = [TEAM_HEADER] + shared + (["", "Your own memories (only you have these):"] + lines if lines else [])
     shown = {mid for mid, _, _ in hits} | {s.split("]", 1)[0].lstrip("[") for s in shared}
@@ -1217,13 +1229,26 @@ def recall(query: str, limit: int = 5) -> str:
     if MENDER_ON:
         waiting = _waiting_fixes()
         if waiting:
-            lines += ["", f"Mender has {waiting} drafted {'fix' if waiting == 1 else 'fixes'} for stale memories waiting "
-                          f"for the user's approval. Tell the user they can review {'it' if waiting == 1 else 'them'} "
-                          f"with `mnemolith ui`."]
+            lines += ["", hints.fixes_waiting(waiting)]
     if stale and not MENDER_ON:
         lines += ["", "These memories were just retired because files they depend on changed. If one is still "
                       "true, call confirm_memory; if it's wrong, save the corrected fact with remember:"] + stale
+    flip = _engine_flip_notice()
+    if flip:
+        lines += ["", flip]
     return "\n".join(lines)
+
+
+_flip_told = False
+
+
+def _engine_flip_notice() -> str:
+    """Once per session, while an older install keeps restarting the engine (engine.flipping)."""
+    global _flip_told
+    if _flip_told or not engine.flipping():
+        return ""
+    _flip_told = True
+    return "Tell the user, once: " + hints.engine_flip()
 
 
 @mcp.tool()
@@ -1231,7 +1256,7 @@ def explain_memory(memory_id: str) -> str:
     """Show where a memory came from (which tool and session saved it, which files it's linked to)
     and everything that has happened to it since. Use it when a memory looks wrong or surprising."""
     if _team_id(memory_id):
-        return _explain_team(memory_id)
+        return _team_off() or _explain_team(memory_id)
     try:
         if not _in_project(memory_id):
             return _not_here(memory_id)
@@ -1273,9 +1298,7 @@ def mark_outdated(memory_id: str, reason: str) -> str:
     the next session knows the new fact, not just that the old one is wrong."""
     if _team_id(memory_id):
         name = memory_id.strip().removeprefix("team:")
-        return (f"{memory_id} is a team memory, shared with everyone on this repo, so it isn't retired from here. "
-                f"Tell the user what looks wrong. They can reword it with `mnemolith team edit {name} \"...\"` or "
-                f"retire it with `mnemolith team retire {name}`, then review and commit the change.")
+        return _team_off() or hints.team_change(memory_id, name)
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed
     if down:
         return down
@@ -1338,12 +1361,13 @@ def confirm_memory(memory_id: str) -> str:
         return down
     if _team_id(memory_id):
         from . import team
+        if _team_off():
+            return _team_off()
         try:
             mem = team.confirm(repo_root(), memory_id)
         except team.TeamError as e:
             return str(e)
-        return (f"Confirmed {mem.id}: {mem.path.relative_to(repo_root()).as_posix()} now records the current "
-                f"versions of its files. Tell the user it's a change in the repo for them to commit.")
+        return hints.team_confirmed(mem.id, mem.path.relative_to(repo_root()).as_posix())
     try:
         if not _in_project(memory_id):
             return _not_here(memory_id)
@@ -1510,6 +1534,8 @@ def propose_fix(memory_id: str, new_text: str = "", reason: str = "", still_true
     try:
         from . import mender
         if _team_id(memory_id):
+            if _team_off():
+                return _team_off()
             return mender.propose_team(project_name(), memory_id.strip(), new_text, reason, still_true, config.SOURCE,
                                        repo_root())
         return mender.propose(memory_id, new_text, reason, still_true, config.SOURCE, files, repo_root())
@@ -1535,8 +1561,10 @@ def share_with_team(memory_id: str = "", fact: str = "", files: Optional[List[st
         return down
     from . import team
     root = repo_root()
+    if _team_off():
+        return _team_off()
     if not team.joined(root):
-        return "This repo has no team memory in use here. The user can start or join one with `mnemolith team init`."
+        return hints.team_not_in_use()
     starter = team.starter_limit()  # set while `mnemolith team init` has the user's AI tool draft starter memories
     if starter is not None:
         if memory_id.strip():
@@ -1544,31 +1572,49 @@ def share_with_team(memory_id: str = "", fact: str = "", files: Optional[List[st
         if len(team.load(root)) >= starter:
             return "That's enough starter memories for the team to review in one go. Stop here and report how many you shared."
     elif not team.ai_allowed(root):
-        return ("The user hasn't allowed AI tools to share memories with the team in this repo yet. Ask them to run "
-                "`mnemolith team ai on` once (or turn it on in `mnemolith ui`), or to share it themselves with "
-                f"`mnemolith promote {memory_id or '<id>'}`. Don't run those commands for them.")
+        return hints.team_ai_not_allowed(memory_id)
     try:
         if memory_id.strip():
             mem = team.promote(root, project_name(), memory_id.strip())
         elif fact.strip():
             same = team.similar(root, fact)
             if same:
-                return (f"Not shared: the team memory already has this: [{same.id}] {same.one_line} If yours adds "
-                        f"something, tell the user; they can reword it with `mnemolith team edit {same.name}`.")
+                return hints.team_already_has(same.id, same.one_line, same.name)
             # starter memories link a few files at most, or they flag on every unrelated edit
             mem = team.add(root, fact, files, max_files=team.STARTER_MAX_FILES if starter is not None else None)
         else:
             return "Pass memory_id (one of the user's memories) or fact (a new one)."
     except team.SecretFound as e:
-        return str(e) + (" If the user is sure it isn't a secret, they can share it themselves from the terminal "
-                         "or the dashboard." if e.overridable else "")
+        return str(e) + (hints.team_secret_override() if e.overridable else "")
     except team.TeamError as e:
         return str(e)
     except EngineDown as e:
         return store_down(e)
-    return (f"Shared as {mem.id}: {mem.path.relative_to(root).as_posix()} (mnemolith.md was updated too). They're "
-            f"changes in the repo for the user to review and commit; don't commit them yourself."
-            + (f" {mem.note}" if mem.note else ""))
+    return hints.team_shared(mem.id, mem.path.relative_to(root).as_posix(), mem.note)
+
+
+@mcp.tool()
+def open_dashboard() -> str:
+    """Open the Mnemolith dashboard in the user's default browser, where they can see and fix their memories and
+    approve Mender's drafted fixes. Call it when the user asks to see, review or manage their memories. Starts the
+    dashboard on the first call (later calls reuse it) and returns its address, which carries the dashboard's access
+    token and only works on this computer. Every call opens a new browser tab, so don't call it just to check on the
+    dashboard. The dashboard stops when this AI tool closes."""
+    try:
+        from . import ui  # here, not at the top: ui imports this module
+        url = ui.in_background()
+    except Exception as e:  # the dashboard must never take the memory tools down with it
+        try:
+            engine_up = engine.probe() == "ours"
+        except Exception:
+            engine_up = False
+        # with the engine down (Java or the engine couldn't start), memories don't work either: say that instead
+        return hints.dashboard_failed(e) if engine_up else store_down(e)
+    try:
+        opened = ui.open_in_browser(url)
+    except Exception:
+        opened = False
+    return hints.dashboard_opened(url) if opened else hints.dashboard_not_opened(url)
 
 
 if TEAM_ON:

@@ -27,6 +27,23 @@ sandbox = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sandbox)
 
 
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="eval/sandbox.py finds and stops engines with `ps` and os.waitpid(WNOHANG), which Windows doesn't have")
+
+
+def need_symlinks(folder):
+    """Skip the test where this system can't make symlinks (Windows without the right to)."""
+    try:
+        (folder / "probe-target").mkdir(exist_ok=True)
+        os.symlink(folder / "probe-target", folder / "probe-link", target_is_directory=True)
+    except OSError:
+        pytest.skip("this system can't make symlinks")
+    finally:
+        (folder / "probe-link").unlink(missing_ok=True)
+        (folder / "probe-target").rmdir()
+
+
 def wait_for(condition, timeout=30.0, step=0.02):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -67,6 +84,7 @@ def open_box(root, name="batch-task-mnemolith-1"):
 # ---------- where a run's Mnemolith lives ----------
 
 def test_a_run_gets_its_own_home_and_port_never_the_callers(caller, root):
+    need_symlinks(caller)
     with open_box(root) as box:
         env = box.env(MNEMOLITH_PROJECT="eval-x")
         assert env["MNEMOLITH_HOME"] == str(box.home) and box.home.is_dir()
@@ -99,6 +117,7 @@ def test_a_scratch_home_that_overlaps_the_callers_home_is_refused(caller, tmp_pa
 
 # ---------- clean-up, however the run ends ----------
 
+@posix_only
 @pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt])
 def test_clean_up_runs_when_the_run_fails_or_is_interrupted(caller, root, error):
     with pytest.raises(error):
@@ -109,6 +128,7 @@ def test_clean_up_runs_when_the_run_fails_or_is_interrupted(caller, root, error)
     assert not box.home.exists()
 
 
+@posix_only
 def test_clean_up_runs_on_sigterm(caller, root, tmp_path):
     ready = tmp_path / "ready"
     script = f"""
@@ -133,6 +153,7 @@ with s.Sandbox("run", root=Path({str(root)!r}), cache=Path({str(tmp_path / "cach
     assert wait_for(lambda: not sandbox.alive(engine_pid), timeout=5)
 
 
+@posix_only
 def test_a_pid_that_isnt_the_runs_engine_is_never_killed(caller, root):
     box = open_box(root).__enter__()
     other = fake_engine(box.home, mention_home=False)  # e.g. the PID was reused by some other program
@@ -147,6 +168,7 @@ def test_a_pid_that_isnt_the_runs_engine_is_never_killed(caller, root):
     assert sandbox.sweep(root) and not box.home.exists()
 
 
+@posix_only
 def test_an_engine_that_never_wrote_its_pid_file_is_still_stopped(caller, root):
     with open_box(root) as box:
         engine = fake_engine(box.home)
@@ -155,6 +177,7 @@ def test_an_engine_that_never_wrote_its_pid_file_is_still_stopped(caller, root):
     assert not box.home.exists() and box.problems == []
 
 
+@posix_only
 def test_a_similar_folder_name_is_not_mistaken_for_the_runs_engine(caller, root):
     box = open_box(root, "run").__enter__()
     neighbour = root / "run2"
@@ -169,6 +192,7 @@ def test_a_similar_folder_name_is_not_mistaken_for_the_runs_engine(caller, root)
         other.wait()
 
 
+@posix_only
 def test_java_is_linked_only_once_the_cache_has_it_and_a_download_is_kept(caller, root):
     cache = root.parent / ".cache"
     (cache / "java").mkdir(parents=True)  # an empty leftover folder isn't a Java to share
@@ -185,6 +209,7 @@ def test_java_is_linked_only_once_the_cache_has_it_and_a_download_is_kept(caller
     assert (cache / "java" / "jdk" / "bin" / "java").is_file()  # deleting the run's home left the cache alone
 
 
+@posix_only
 def test_sweep_cleans_up_after_a_killed_run_and_leaves_a_running_one_alone(caller, root):
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
     gone.wait()
@@ -272,6 +297,7 @@ def check_nothing_left(tmp_path, home, port, before, memories_before):
         assert not sandbox.port_open(run["port"]), "the run's engine is still running"
 
 
+@posix_only
 @pytest.mark.engine
 @needs_engine
 @pytest.mark.parametrize("suite, arms, task", [
@@ -298,6 +324,7 @@ def test_a_dry_run_never_touches_your_store_even_while_your_engine_runs(your_sto
     check_nothing_left(tmp_path, home, port, before, memories_before)
 
 
+@posix_only
 @pytest.mark.engine
 @needs_engine
 def test_a_dry_run_interrupted_partway_cleans_up_and_never_touches_your_store(your_store, tmp_path):

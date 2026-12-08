@@ -50,7 +50,7 @@ def cmd_setup(args) -> int:
     try:
         java, major = _java_for_setup()
         _say(OK, f"Java {major} ({_java_label(java)})")
-        _say(OK, engine.start())
+        _say(OK, engine.start(explicit=True))
     except engine.EngineError as e:
         _say(FAIL, str(e))
         print("\nFix that, then run `mnemolith setup` again."
@@ -210,7 +210,7 @@ def cmd_mend(args) -> int:
 
 def cmd_start(args) -> int:
     try:
-        print(engine.start())
+        print(engine.start(explicit=True))
         return 0
     except engine.EngineError as e:
         print(e)

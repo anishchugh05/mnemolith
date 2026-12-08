@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import config
+from . import config, hints
 
 FEATURE_VERSION = 21  # a long-term-support release
 API = os.environ.get("MNEMOLITH_JAVA_API", "https://api.adoptium.net/v3")
@@ -83,9 +83,7 @@ def _download(client, pkg: dict, dest: Path, progress: Callable[[int, int], None
                 done += len(chunk)
                 progress(done, total)
     if digest.hexdigest() != pkg["sha256"]:
-        raise JavaDownloadError("The Java download didn't match its published checksum, so it wasn't used. "
-                                "Run `mnemolith setup` to try again; if it keeps happening, install Java 11+ "
-                                f"yourself from https://adoptium.net.\nStill stuck? Tell us: {config.CONTACT_URL}")
+        raise JavaDownloadError(hints.java_checksum())
 
 
 def _extract(archive: Path, into: Path) -> None:
@@ -164,11 +162,7 @@ def download(progress: Callable[[int, int], None] = _bar, attempts: int = 3) -> 
                 time.sleep(2 * attempt)
         finally:
             shutil.rmtree(work, ignore_errors=True)
-    raise JavaDownloadError(
-        f"Couldn't download Java from adoptium.net ({_short(last_error)}).\n"
-        f"If your network blocks adoptium.net or github.com (common on work or school networks), try another\n"
-        f"network and run `mnemolith setup` again, or install Java 11+ yourself from https://adoptium.net.\n"
-        f"Still stuck? Tell us: {config.CONTACT_URL}")
+    raise JavaDownloadError(hints.java_download_failed(_short(last_error)))
 
 
 def _short(error) -> str:

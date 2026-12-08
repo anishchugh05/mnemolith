@@ -47,6 +47,12 @@ RELATED_SIMILARITY = float(_env("MNEMOLITH_RELATED_SIMILARITY", "MEMORY_RELATED_
 SAME_FACT_SIMILARITY = float(_env("MNEMOLITH_SAME_FACT_SIMILARITY", "MEMORY_SAME_FACT_SIMILARITY", default="0.5"))
 
 
+def no_terminal() -> bool:
+    """Whether the person may have no terminal (Claude Desktop's extension sets MNEMOLITH_NO_TERMINAL=1), so
+    messages say what to do in plain words instead of naming commands (see hints.py)."""
+    return _env("MNEMOLITH_NO_TERMINAL").strip().lower() in ("1", "on", "true", "yes")
+
+
 def project_override() -> str:
     return _env("MNEMOLITH_PROJECT", "MEMORY_PROJECT")
 

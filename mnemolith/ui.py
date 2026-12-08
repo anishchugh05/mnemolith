@@ -9,17 +9,20 @@ changing your memories through it.
 import json
 import os
 import secrets
+import socket
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
-from typing import Optional
+from typing import Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 import redis
 
-from . import __version__, config, connect, dochash, engine, mender, pdfpart, portability, server, team
+from . import __version__, config, connect, dochash, engine, hints, mender, pdfpart, portability, server, team
 from . import repos as repo_tools
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
@@ -1037,8 +1040,7 @@ def api_memory_edit(_q, body) -> dict:
                                                      vector=vector, replaces=memory_id)
     except redis.ResponseError as e:
         if "unknown MEM.ADD option" in str(e):
-            raise ApiError(409, "Not saved: the running Mnemolith engine is older than this dashboard and can't "
-                                "save a new wording yet. Run `mnemolith start` in a terminal, then try again.")
+            raise ApiError(409, hints.old_engine_dashboard())
         if str(e).startswith("REPLACES:"):
             raise ApiError(409, f"Not saved: {memory_id} changed while saving, so nothing was changed. Reload it and "
                                 f"try again.")
@@ -1189,7 +1191,24 @@ def _idempotent_put(key: str, status: int, response: dict) -> None:
     with _IDEMPOTENT_LOCK:
         _IDEMPOTENT[key] = (time.monotonic(), status, response)
 
-def make_handler(token: str, port: int):
+MODE_TAG = b'<meta name="mnemolith-mode" content="">'
+
+
+def page_mode(embedded: bool) -> str:
+    """What the page needs to word itself right, for its mnemolith-mode tag: "plain" when the person may have no
+    terminal (hints.plain), "embedded" when this dashboard runs inside an AI tool's Mnemolith server (open_dashboard)
+    and stops with it."""
+    return " ".join(word for word, on in (("plain", hints.plain()), ("embedded", embedded)) if on)
+
+
+def page(embedded: bool = False) -> bytes:
+    """index.html with its mode filled in. The page can't ask the API before it has a token, and its no-token
+    screen needs the mode too, so the mode comes with the page."""
+    return PAGE.read_bytes().replace(MODE_TAG, MODE_TAG.replace(b'content=""',
+                                                                 f'content="{page_mode(embedded)}"'.encode()), 1)
+
+
+def make_handler(token: str, port: int, embedded: bool = False):
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -1222,14 +1241,14 @@ def make_handler(token: str, port: int):
                 return self._json(403, {"error": "Forbidden host."})
             url = urlparse(self.path)
             if method == "GET" and url.path in ("/", "/index.html"):
-                return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+                return self._send(200, page(embedded), "text/html; charset=utf-8")
             if method == "GET" and url.path.startswith("/fonts/") and url.path[7:] in FONTS:
                 return self._send(200, FONTS[url.path[7:]].read_bytes(), "font/woff2")
             route = ROUTES.get((method, url.path))
             if route is None:
                 return self._json(404, {"error": "Not found."})
             if not secrets.compare_digest(self.headers.get("X-Mnemolith-Token", ""), token):
-                return self._json(401, {"error": "Missing or wrong token. Reopen the dashboard with `mnemolith ui`."})
+                return self._json(401, {"error": hints.dashboard_token()})
             body = {}
             if method == "POST":
                 # requiring JSON means a cross-site form can't post here without the browser asking first
@@ -1260,7 +1279,7 @@ def make_handler(token: str, port: int):
             except server.EngineDown as e:
                 self._json(503, {"error": str(e)})
             except (redis.ConnectionError, redis.TimeoutError):
-                self._json(503, {"error": "The engine stopped responding. Run `mnemolith start`."})
+                self._json(503, {"error": hints.engine_stopped()})
             except Exception as e:  # never crash the server over one request
                 self._json(500, {"error": f"Something went wrong: {e}"})
 
@@ -1273,34 +1292,66 @@ def make_handler(token: str, port: int):
     return Handler
 
 
-def serve(port: Optional[int] = None, open_browser: bool = True) -> int:
-    try:
-        if engine.probe() != "ours":
-            print("Starting the engine...", flush=True)
-        engine.ensure_running()
-    except engine.EngineError as e:
-        print(e)
-        return 1
+class DashboardError(Exception):
+    """The dashboard couldn't start; the message says why."""
+
+
+class DashboardServer(ThreadingHTTPServer):
+    """The dashboard's HTTP server. Binding a port that's already in use must fail, so start() moves on to the next
+    one. On Mac and Linux it does. On Windows, SO_REUSEADDR (which HTTPServer asks for) lets a second program bind a
+    port that's in use, so there it's off and the port is taken exclusively (SO_EXCLUSIVEADDRUSE)."""
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.allow_reuse_address = False
+            exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if exclusive is not None:
+                self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
+
+
+def start(port: Optional[int] = None, open_browser: bool = True,
+          embedded: bool = False) -> Tuple[str, ThreadingHTTPServer]:
+    """Gets the dashboard ready: starts the engine if it isn't running, and opens the first free port from `port`
+    (DEFAULT_PORT if not given) to 9 above it, with a fresh token. Returns (address, server); the caller runs
+    server.serve_forever(). Writes nothing to stdout, so the MCP server can call it: there stdout carries the
+    protocol. embedded: it runs inside an AI tool's Mnemolith server (in_background), which the page says when it
+    stops. Raises engine.EngineError or DashboardError."""
+    engine.ensure_running()
     token = secrets.token_urlsafe(24)
-    port = port or DEFAULT_PORT
+    first = port or DEFAULT_PORT
     httpd = None
-    for candidate in range(port, port + 10):  # if the port is taken, try the next few
+    for candidate in range(first, first + 10):  # if the port is taken, try the next few
         try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", candidate), make_handler(token, candidate))
+            httpd = DashboardServer(("127.0.0.1", candidate), make_handler(token, candidate, embedded))
             port = candidate
             break
         except OSError:
             continue
     if httpd is None:
-        print(f"Couldn't find a free port between {port} and {port + 9}. Pass one with --port.")
-        return 1
+        raise DashboardError(f"Couldn't find a free port between {first} and {first + 9}.")
     httpd.daemon_threads = True
     url = f"http://127.0.0.1:{port}/#token={token}"  # after #, so it's never sent in a request or logged
-    print(f"Mnemolith dashboard: {url}\nPress Ctrl+C to stop.")
     if open_browser:
         threading.Timer(0.3, lambda: webbrowser.open(url)).start()
     if not config.FAKE_EMBEDDER:
         threading.Thread(target=lambda: _quietly(server.embedder), daemon=True).start()  # makes first search fast
+    return url, httpd
+
+
+def serve(port: Optional[int] = None, open_browser: bool = True) -> int:
+    """`mnemolith ui`: the dashboard in the foreground until Ctrl+C."""
+    try:
+        if engine.probe() != "ours":
+            print("Starting the engine...", flush=True)
+        url, httpd = start(port, open_browser)
+    except engine.EngineError as e:
+        print(e)
+        return 1
+    except DashboardError as e:
+        print(f"{e} Pass one with --port.")
+        return 1
+    print(f"Mnemolith dashboard: {url}\nPress Ctrl+C to stop.")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -1308,6 +1359,57 @@ def serve(port: Optional[int] = None, open_browser: bool = True) -> int:
     finally:
         httpd.server_close()
     return 0
+
+
+# The dashboard the open_dashboard tool runs inside the MCP server's own process: one per process, in a daemon
+# thread, so it stops when the AI tool ends the server.
+_background = None  # (address, server, thread)
+_background_lock = threading.Lock()
+
+
+def in_background() -> str:
+    """The address of this process's background dashboard, started on the first call and reused after (started
+    again if its thread has ended). Writes nothing to stdout. Raises what start() raises."""
+    global _background
+    with _background_lock:
+        if _background is not None and _background[2].is_alive():
+            return _background[0]
+        url, httpd = start(open_browser=False, embedded=True)
+        thread = threading.Thread(target=_serve_quietly, args=(httpd,), name="mnemolith-dashboard", daemon=True)
+        thread.start()
+        _background = (url, httpd, thread)
+        return url
+
+
+def _serve_quietly(httpd: ThreadingHTTPServer) -> None:
+    try:
+        httpd.serve_forever()
+    except Exception:
+        pass  # the next open_dashboard call starts a new one
+    finally:
+        httpd.server_close()
+
+
+_OPEN = "import sys, webbrowser; sys.exit(0 if webbrowser.open(sys.argv[1]) else 1)"
+
+
+def open_in_browser(url: str, wait: float = 10) -> bool:
+    """Opens url in the default browser with webbrowser.open (on Windows the default-browser association, on a Mac
+    the default browser, elsewhere $BROWSER or xdg-open and the like). Runs it in a child Python whose output goes
+    nowhere: in the MCP server stdout carries the protocol, and a browser command webbrowser starts would otherwise
+    write into it. True if it opened, or is still opening after `wait` seconds (some browser commands only return
+    when the browser closes); False if it couldn't."""
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)  # no console window flashing up on Windows
+    hide = {"creationflags": no_window} if os.name == "nt" else {}
+    try:
+        child = subprocess.Popen([sys.executable, "-I", "-c", _OPEN, url], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **hide)
+    except OSError:
+        return False
+    try:
+        return child.wait(timeout=wait) == 0
+    except subprocess.TimeoutExpired:
+        return True
 
 
 def _quietly(fn) -> None:

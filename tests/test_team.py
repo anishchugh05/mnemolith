@@ -7,6 +7,7 @@ Run with `python -m pytest tests`.
 """
 import json
 import re
+import sys
 
 import pytest
 
@@ -766,6 +767,8 @@ def test_serve_takes_the_starter_settings_on_its_command_line(monkeypatch):
     assert seen == {"starter": "35", "repo": "/tmp/somewhere"}
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="the stand-in tools are #!/bin/sh scripts made runnable with chmod, which Windows can't run")
 def test_a_tool_that_doesnt_start_isnt_offered(monkeypatch, tmp_path):
     good, bad = tmp_path / "claude", tmp_path / "codex"
     good.write_text("#!/bin/sh\necho 1.0\n"); bad.write_text("#!/bin/sh\nexit 1\n")
@@ -908,7 +911,7 @@ def test_a_killed_drafting_run_has_cursors_config_put_back_by_the_next_command(r
     assert "--starter" in cfg.read_text()
     backup = config.HOME / team.CURSOR_BACKUP
     saved = json.loads(backup.read_text())
-    done = subprocess.Popen(["true"])
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
     done.wait()
     saved["pid"] = done.pid  # a process that has finished
     backup.write_text(json.dumps(saved))

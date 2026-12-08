@@ -82,6 +82,18 @@ def mems(monkeypatch):
     return mems
 
 
+def need_symlinks(folder):
+    """Skip the test where this system can't make symlinks (Windows without the right to)."""
+    try:
+        (folder / "probe-target").mkdir(exist_ok=True)
+        os.symlink(folder / "probe-target", folder / "probe-link", target_is_directory=True)
+    except OSError:
+        pytest.skip("this system can't make symlinks")
+    finally:
+        (folder / "probe-link").unlink(missing_ok=True)
+        (folder / "probe-target").rmdir()
+
+
 def plain(home, name):
     root = home / name
     root.mkdir(parents=True)
@@ -353,6 +365,7 @@ def test_personal_memories_cannot_link_folders(home):
 
 def test_a_plain_folders_linked_folder_lists_every_file_that_is_not_hidden_as_before(home):
     folder = plain(home, "notes")
+    need_symlinks(folder)
     for name in ("docs/a.md", "docs/build/out.txt", "docs/node_modules/x.js", "docs/.hidden.md"):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text("x\n")
