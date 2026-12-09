@@ -38,6 +38,18 @@ def no_real_claude_desktop(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_claude_code(tmp_path, monkeypatch):
+    """Claude Code's files are never the real ones: connect.claude_code_entry reads them (CLAUDE_CONFIG_DIR moves
+    .claude.json, settings and plugins; the managed folder is a system path), and the real ones on a developer's
+    machine list Mnemolith. Tests that need them write their own under CLAUDE_CONFIG_DIR."""
+    from mnemolith import connect
+    base = tmp_path / "no-claude-code"  # per test: one test's CLAUDE.md is never another's
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(base / "config"))
+    monkeypatch.delenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", raising=False)
+    monkeypatch.setattr(connect, "claude_managed_dir", lambda: base / "managed")
+
+
+@pytest.fixture(autouse=True)
 def never_the_real_port(monkeypatch):
     """No test uses the real engine's port (7380), here or in a subprocess it starts. engine.check_scratch refuses it
     for any run with the fake embedder, which most tests set; tests that start real engines choose their own port."""
