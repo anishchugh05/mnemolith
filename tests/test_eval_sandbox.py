@@ -27,6 +27,23 @@ sandbox = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sandbox)
 
 
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="eval/sandbox.py finds and stops engines with `ps` and os.waitpid(WNOHANG), which Windows doesn't have")
+
+
+def need_symlinks(folder):
+    """Skip the test where this system can't make symlinks (Windows without the right to)."""
+    try:
+        (folder / "probe-target").mkdir(exist_ok=True)
+        os.symlink(folder / "probe-target", folder / "probe-link", target_is_directory=True)
+    except OSError:
+        pytest.skip("this system can't make symlinks")
+    finally:
+        (folder / "probe-link").unlink(missing_ok=True)
+        (folder / "probe-target").rmdir()
+
+
 def wait_for(condition, timeout=30.0, step=0.02):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -41,7 +58,7 @@ def fake_engine(home: Path, mention_home: bool = True) -> subprocess.Popen:
     holds its PID, as the real engine's start() writes it."""
     args = ["--dir", str(home / "data")] if mention_home else ["--dir", "/somewhere/else"]
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", *args])
-    (home / "engine.pid").write_text(str(p.pid))
+    (home / "engine.pid").write_text(str(p.pid), encoding="utf-8")
     return p
 
 
@@ -67,6 +84,7 @@ def open_box(root, name="batch-task-mnemolith-1"):
 # ---------- where a run's Mnemolith lives ----------
 
 def test_a_run_gets_its_own_home_and_port_never_the_callers(caller, root):
+    need_symlinks(caller)
     with open_box(root) as box:
         env = box.env(MNEMOLITH_PROJECT="eval-x")
         assert env["MNEMOLITH_HOME"] == str(box.home) and box.home.is_dir()
@@ -99,6 +117,7 @@ def test_a_scratch_home_that_overlaps_the_callers_home_is_refused(caller, tmp_pa
 
 # ---------- clean-up, however the run ends ----------
 
+@posix_only
 @pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt])
 def test_clean_up_runs_when_the_run_fails_or_is_interrupted(caller, root, error):
     with pytest.raises(error):
@@ -109,6 +128,7 @@ def test_clean_up_runs_when_the_run_fails_or_is_interrupted(caller, root, error)
     assert not box.home.exists()
 
 
+@posix_only
 def test_clean_up_runs_on_sigterm(caller, root, tmp_path):
     ready = tmp_path / "ready"
     script = f"""
@@ -126,13 +146,14 @@ with s.Sandbox("run", root=Path({str(root)!r}), cache=Path({str(tmp_path / "cach
 """
     run = subprocess.Popen([sys.executable, "-c", script])
     assert wait_for(ready.exists), "the run never got going"
-    engine_pid = int(ready.read_text())
+    engine_pid = int(ready.read_text(encoding="utf-8"))
     run.send_signal(signal.SIGTERM)
     assert run.wait(timeout=30) == 128 + signal.SIGTERM
     assert not (root / "run").exists()
     assert wait_for(lambda: not sandbox.alive(engine_pid), timeout=5)
 
 
+@posix_only
 def test_a_pid_that_isnt_the_runs_engine_is_never_killed(caller, root):
     box = open_box(root).__enter__()
     other = fake_engine(box.home, mention_home=False)  # e.g. the PID was reused by some other program
@@ -147,6 +168,7 @@ def test_a_pid_that_isnt_the_runs_engine_is_never_killed(caller, root):
     assert sandbox.sweep(root) and not box.home.exists()
 
 
+@posix_only
 def test_an_engine_that_never_wrote_its_pid_file_is_still_stopped(caller, root):
     with open_box(root) as box:
         engine = fake_engine(box.home)
@@ -155,6 +177,7 @@ def test_an_engine_that_never_wrote_its_pid_file_is_still_stopped(caller, root):
     assert not box.home.exists() and box.problems == []
 
 
+@posix_only
 def test_a_similar_folder_name_is_not_mistaken_for_the_runs_engine(caller, root):
     box = open_box(root, "run").__enter__()
     neighbour = root / "run2"
@@ -169,6 +192,7 @@ def test_a_similar_folder_name_is_not_mistaken_for_the_runs_engine(caller, root)
         other.wait()
 
 
+@posix_only
 def test_java_is_linked_only_once_the_cache_has_it_and_a_download_is_kept(caller, root):
     cache = root.parent / ".cache"
     (cache / "java").mkdir(parents=True)  # an empty leftover folder isn't a Java to share
@@ -178,23 +202,24 @@ def test_java_is_linked_only_once_the_cache_has_it_and_a_download_is_kept(caller
     with open_box(root, "first") as box:
         assert not (box.home / "java").exists()  # nothing to share yet; Mnemolith downloads into the scratch home
         (box.home / "java" / "jdk" / "bin").mkdir(parents=True)  # as javart.download() leaves it
-        (box.home / "java" / "jdk" / "bin" / "java").write_text("")
+        (box.home / "java" / "jdk" / "bin" / "java").write_text("", encoding="utf-8")
     assert (cache / "java" / "jdk" / "bin" / "java").is_file()  # handed to the cache
     with open_box(root, "second") as box:
         assert (box.home / "java").is_symlink() and (box.home / "java").resolve() == (cache / "java").resolve()
     assert (cache / "java" / "jdk" / "bin" / "java").is_file()  # deleting the run's home left the cache alone
 
 
+@posix_only
 def test_sweep_cleans_up_after_a_killed_run_and_leaves_a_running_one_alone(caller, root):
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
     gone.wait()
     killed = open_box(root, "killed-run").__enter__()
-    (killed.home / sandbox.OWNER).write_text(json.dumps({"pid": gone.pid, "port": killed.port}))
+    (killed.home / sandbox.OWNER).write_text(json.dumps({"pid": gone.pid, "port": killed.port}), encoding="utf-8")
     engine = fake_engine(killed.home)
 
     live_owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     running = open_box(root, "running-run").__enter__()
-    (running.home / sandbox.OWNER).write_text(json.dumps({"pid": live_owner.pid, "port": running.port}))
+    (running.home / sandbox.OWNER).write_text(json.dumps({"pid": live_owner.pid, "port": running.port}), encoding="utf-8")
     try:
         report = sandbox.sweep(root)
         assert report == ["killed-run: cleaned up (its run was killed)"]
@@ -235,10 +260,10 @@ def your_store(tmp_path):
     env = dict(os.environ, MNEMOLITH_HOME=str(home), MNEMOLITH_PORT=str(port), MNEMOLITH_EMBEDDER="fake",
                MNEMOLITH_PROJECT="your-project", MNEMOLITH_SOURCE="test")
     env.pop("MNEMOLITH_REPO", None)
-    own = dict(env, PYTHONPATH=str(REPO))  # this repo's mnemolith, for the stand-in's own commands only
+    own = dict(env, PYTHONPATH=str(REPO), PYTHONIOENCODING="utf-8")  # this repo's mnemolith, for the stand-in's own commands only
     out = subprocess.run([sys.executable, "-c", "from mnemolith import engine, server; engine.ensure_running(); "
                           "print(server.remember('Your own memory, which no eval run may change.'))"],
-                         cwd=tmp_path, env=own, capture_output=True, text=True, timeout=120)
+                         cwd=tmp_path, env=own, capture_output=True, text=True, timeout=120, encoding="utf-8")
     assert out.returncode == 0 and "Saved" in out.stdout, out.stdout + out.stderr
     try:
         yield env, home, port
@@ -248,10 +273,12 @@ def your_store(tmp_path):
 
 def dry_run(env, tmp_path, suite="v2", arms="mnemolith", task="price-speed"):
     """run.py --dry-run of one task, testing this repo's code. No Claude."""
-    env = dict(env, EVAL_RUNS_DIR=str(tmp_path / "runs"), EVAL_SANDBOX_LOG=str(tmp_path / "sandbox-log.jsonl"))
+    env = dict(env, EVAL_RUNS_DIR=str(tmp_path / "runs"), EVAL_SANDBOX_LOG=str(tmp_path / "sandbox-log.jsonl"),
+               PYTHONIOENCODING="utf-8")
     return subprocess.Popen([sys.executable, "run.py", "--dry-run", "--local", "--suite", suite,
                              "--arms", arms, "--tasks", task],
-                            cwd=EVAL, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                            cwd=EVAL, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding="utf-8")
 
 
 def your_memories(port):
@@ -266,12 +293,13 @@ def check_nothing_left(tmp_path, home, port, before, memories_before):
     assert your_memories(port) == memories_before, "your project's memories changed"
     left = tmp_path / "runs" / ".sandboxes"
     assert not left.exists() or list(left.iterdir()) == [], f"left behind: {list(left.iterdir())}"
-    for line in (tmp_path / "sandbox-log.jsonl").read_text().splitlines():
+    for line in (tmp_path / "sandbox-log.jsonl").read_text(encoding="utf-8").splitlines():
         run = json.loads(line)
         assert run["port"] != port and not Path(run["home"]).exists()
         assert not sandbox.port_open(run["port"]), "the run's engine is still running"
 
 
+@posix_only
 @pytest.mark.engine
 @needs_engine
 @pytest.mark.parametrize("suite, arms, task", [
@@ -290,7 +318,7 @@ def test_a_dry_run_never_touches_your_store_even_while_your_engine_runs(your_sto
     out, err = run.communicate(timeout=600)
     assert run.returncode == 0, out + err
 
-    runs = [json.loads(line) for line in (tmp_path / "sandbox-log.jsonl").read_text().splitlines()]
+    runs = [json.loads(line) for line in (tmp_path / "sandbox-log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(runs) == len(arms.split(",")) and all(r["ended_by"] is None for r in runs)
     if arms == "mnemolith,team":
         runs = [r for r in runs if "mnemolith" in Path(r["home"]).name]  # team memory is files, not the engine
@@ -298,6 +326,7 @@ def test_a_dry_run_never_touches_your_store_even_while_your_engine_runs(your_sto
     check_nothing_left(tmp_path, home, port, before, memories_before)
 
 
+@posix_only
 @pytest.mark.engine
 @needs_engine
 def test_a_dry_run_interrupted_partway_cleans_up_and_never_touches_your_store(your_store, tmp_path):
@@ -309,11 +338,11 @@ def test_a_dry_run_interrupted_partway_cleans_up_and_never_touches_your_store(yo
     def engine_started():
         return any((h / "engine.pid").exists() for h in sandboxes.glob("*")) if sandboxes.exists() else False
     assert wait_for(engine_started, timeout=300), "the run's engine never started"
-    pid = int(next(sandboxes.glob("*/engine.pid")).read_text())
+    pid = int(next(sandboxes.glob("*/engine.pid")).read_text(encoding="utf-8"))
     run.send_signal(signal.SIGINT)
     out, err = run.communicate(timeout=120)
     assert run.returncode != 0 and "Stopped." in err, out + err
     assert wait_for(lambda: not sandbox.alive(pid), timeout=10), "the run's engine is still running"
-    runs = [json.loads(line) for line in (tmp_path / "sandbox-log.jsonl").read_text().splitlines()]
+    runs = [json.loads(line) for line in (tmp_path / "sandbox-log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert runs and runs[0]["ended_by"] == "KeyboardInterrupt"
     check_nothing_left(tmp_path, home, port, before, memories_before)

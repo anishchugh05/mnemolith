@@ -50,7 +50,7 @@ def cmd_setup(args) -> int:
     try:
         java, major = _java_for_setup()
         _say(OK, f"Java {major} ({_java_label(java)})")
-        _say(OK, engine.start())
+        _say(OK, engine.start(explicit=True))
     except engine.EngineError as e:
         _say(FAIL, str(e))
         print("\nFix that, then run `mnemolith setup` again."
@@ -210,7 +210,7 @@ def cmd_mend(args) -> int:
 
 def cmd_start(args) -> int:
     try:
-        print(engine.start())
+        print(engine.start(explicit=True))
         return 0
     except engine.EngineError as e:
         print(e)
@@ -953,7 +953,7 @@ def _offer_starters(root, args, asked_for: bool = False) -> bool:
             cmd = team.starter_command(root, key, binary, Path(tmp) / "mcp.json")
             try:
                 done = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=1500,
-                                      stdin=subprocess.DEVNULL)
+                                      stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
                 said = (done.stdout + "\n" + done.stderr).strip()
                 problem = "" if done.returncode == 0 else said[-400:]
             except KeyboardInterrupt:
@@ -999,6 +999,12 @@ def _offer_starters(root, args, asked_for: bool = False) -> bool:
 def _offer_pointer(root, args) -> bool:
     """AI tools don't read mnemolith.md by themselves; they read CLAUDE.md and AGENTS.md. Offers one line there."""
     from . import team
+    online = team.pointer_files_not_downloaded(root)
+    if online:
+        names = " and ".join(p.name for p in online)
+        print(f"\nSkipped {names}: not downloaded on this computer (kept online only), so Mnemolith didn't read it or "
+              f"add a line pointing at {team.INDEX}. The rest of the setup goes on; to "
+              f"have that line, open it once (or choose \"Always keep on this device\") and add it later.")
     files = team.pointer_files(root)
     if not files or args.yes or not sys.stdin.isatty():
         return False
@@ -1016,6 +1022,9 @@ def _offer_import(root, args, asked_for: bool = False) -> bool:
     from . import team
     found = team.notes_to_import(root)
     notes = found["notes"]
+    if found["not_downloaded"]:
+        print(f"\n(Skipped: not downloaded: {', '.join(found['not_downloaded'])}. Kept online only, so its notes weren't "
+              f"read. Open it once, or choose \"Always keep on this device\", to import them.)")
     if not notes:
         if asked_for:
             print("No notes to import: CLAUDE.md, AGENTS.md and Cursor rules have nothing the team doesn't already have.")

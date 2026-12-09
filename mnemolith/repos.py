@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from . import server
+from . import gitutil, server
 
 # Where people usually keep code. Only these are searched, a few levels deep, and only when asked.
 SEARCH_ROOTS = ["Desktop", "Documents", "Projects", "projects", "Developer", "dev", "code", "Code", "src",
@@ -31,17 +31,14 @@ class RepoError(Exception):
 
 def git_top(path: Path) -> Optional[Path]:
     """The repo's top folder if path is inside a git repo, else None."""
-    try:
-        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path, capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+    return gitutil.repo_top(path)
 
 
 def github_remote(path: Path) -> Optional[str]:
     """"owner/repo" if the repo's origin is on GitHub (read from local git config, no network), else None."""
     try:
-        out = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=path, capture_output=True, text=True, timeout=5)
+        out = gitutil.run(path, "config", "--get", "remote.origin.url", capture_output=True, text=True, timeout=5,
+                          encoding="utf-8")
     except (OSError, subprocess.SubprocessError):
         return None
     return github_slug(out.stdout.strip())
@@ -137,19 +134,26 @@ def pick_folder() -> Optional[str]:
                   'POSIX path of (choose folder with prompt "Choose a project folder to add to Mnemolith")')
         cmd = ["osascript", "-e", script]
     elif system == "Windows":
-        ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        # PowerShell writes in the console's code page unless told otherwise; the path is read back as UTF-8. With no
+        # console (started windowless) setting it can fail: the try keeps the picker working, and a name that then
+        # doesn't read as UTF-8 is refused below rather than guessed.
+        ps = ("try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; "
+              "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
               "$d.Description = 'Choose a project folder to add to Mnemolith'; "
               "if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }")
         cmd = ["powershell", "-NoProfile", "-Command", ps]
     else:
         cmd = ["zenity", "--file-selection", "--directory", "--title=Choose a project folder to add to Mnemolith"]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=600, encoding="utf-8", errors="replace")
     except FileNotFoundError:
         raise RepoError("This computer can't open a folder chooser here. Paste the folder's location instead.")
     except subprocess.TimeoutExpired:
         return None
     if out.returncode != 0:  # cancelled
         return None
-    chosen = out.stdout.strip()
+    chosen = out.stdout.strip().lstrip("﻿").strip()  # a byte-order mark some shells put first
+    if "�" in chosen:  # it didn't read as UTF-8: a guessed path must never be added (or written to)
+        raise RepoError("The folder's name couldn't be read from the folder chooser. Paste the folder's location "
+                        "instead.")
     return (chosen.rstrip("/\\") or chosen) or None

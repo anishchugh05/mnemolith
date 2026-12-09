@@ -7,7 +7,7 @@ get staleness checks from day one. Export writes memories, with their full histo
 """
 import hashlib
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
@@ -317,6 +317,7 @@ def _scan(project: str, root: Path) -> tuple:
     notes, seen, per_file = [], set(), []
     for path, rel in zip(files, rels):
         try:
+            server.must_be_here(path)  # a notes file kept online only isn't downloaded to be read
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
@@ -374,7 +375,11 @@ def apply(project: str, root: Path, keys: Optional[List[str]] = None) -> dict:
 # ---------- export ----------
 
 def _iso(ms) -> str:
-    return datetime.fromtimestamp(int(ms) / 1000).astimezone().isoformat(timespec="seconds")
+    seconds = int(ms) / 1000
+    try:
+        return datetime.fromtimestamp(seconds).astimezone().isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):  # Windows can't convert some times to local time: use UTC
+        return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
 
 
 def export(projects: Optional[List[str]] = None) -> dict:

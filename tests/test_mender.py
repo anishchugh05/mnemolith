@@ -172,7 +172,7 @@ def new_repo(tmp_path):
 
 def commit(root, rel, text, message="change"):
     (root / rel).parent.mkdir(parents=True, exist_ok=True)
-    (root / rel).write_text(text)
+    (root / rel).write_text(text, encoding="utf-8")
     git(root, "add", ".")
     git(root, "commit", "-q", "-m", message)
 
@@ -391,7 +391,7 @@ def test_team_draft_on_a_part_link_drifts_only_when_the_part_changes(tmp_path, m
     draft = m.refresh_team("shop", root)[mem.id]
     assert list(draft["file_hashes"]) == ["app.py#alpha"]
     assert m.drifted(draft, root) is False
-    commit(root, "app.py", (root / "app.py").read_text().replace("return 1", "return 2"), "beta edited")
+    commit(root, "app.py", (root / "app.py").read_text(encoding="utf-8").replace("return 1", "return 2"), "beta edited")
     assert m.drifted(draft, root) is False  # outside the part
-    commit(root, "app.py", (root / "app.py").read_text().replace("'fine'", "'great'"), "alpha edited again")
+    commit(root, "app.py", (root / "app.py").read_text(encoding="utf-8").replace("'fine'", "'great'"), "alpha edited again")
     assert m.drifted(draft, root) is True  # inside the part

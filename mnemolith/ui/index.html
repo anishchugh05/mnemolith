@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="mnemolith-mode" content="">
 <title>Mnemolith</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='1' width='14' height='14' rx='3.5' fill='%2310282A'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%233BC08F'/%3E%3C/svg%3E">
 <style>
@@ -488,6 +489,34 @@ nav.rail { view-transition-name: rail; }
 <script>
 "use strict";
 
+// ---------- wording that depends on whether the person has a terminal ----------
+// The server fills in the mnemolith-mode tag (ui.page_mode): "plain" in Claude Desktop, where there may be no
+// terminal, and "embedded" when this dashboard runs inside an AI tool's Mnemolith server and stops with it.
+// Every sentence that names a command lives in TERMINAL_WORDS; PLAIN_WORDS has the same keys in plain words.
+const MODE = ((document.querySelector('meta[name="mnemolith-mode"]') || {}).content || "").split(" ");
+const PLAIN = MODE.includes("plain"), EMBEDDED = MODE.includes("embedded");
+const TERMINAL_WORDS = {
+  stopped: "The dashboard stopped. Run `mnemolith ui` again.",
+  stoppedEmbedded: "The dashboard stopped: it closes with the AI tool that opened it. Ask your AI tool to open it again, or run `mnemolith ui`.",
+  uninstall: "To remove Mnemolith completely, run this in a terminal. It disconnects every tool, stops the engine, and asks before deleting your memories.",
+  uninstallCommand: "mnemolith uninstall",
+  nothingShared: "Open one of your memories below and choose Share with team, or have Claude Code draft starter memories for the whole repo: run ",
+  draftCommand: "mnemolith team draft",
+  nothingSharedEnd: " in a terminal.",
+  noKeyTitle: "Open the dashboard from your terminal",
+  noKey: "For your security, this page only works when opened by ",
+  noKeyCommand: "mnemolith ui",
+  noKeyEnd: ", which gives it a one-time key.",
+};
+const PLAIN_WORDS = {
+  stopped: "The dashboard stopped. Ask your AI app to open it again.",
+  stoppedEmbedded: "The dashboard stopped: it closes with the AI app that opened it. Ask your AI app to open it again.",
+  uninstall: "To uninstall, remove Mnemolith from Claude Desktop’s extension settings. Removing it doesn’t delete your memories.",
+  nothingShared: "Open one of your memories below and choose Share with team.",
+  noKeyTitle: "Open the dashboard from your AI app",
+  noKey: "For your security, this page only works when your AI app opens it, which gives it a one-time key. Ask it to open the dashboard.",
+};
+
 // ---------- token: arrives after # (never sent to a server or logged), then kept for this tab only ----------
 const TOKEN = (() => {
   const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
@@ -584,7 +613,8 @@ async function api(path, body) {
     } catch (e) {
       if (attempt === 0) { await new Promise((r) => setTimeout(r, 600)); continue; }  // one retry, same key
       state.engineUp = false; renderEngine();
-      throw new Error("The dashboard stopped. Run `mnemolith ui` again.");
+      const words = PLAIN ? PLAIN_WORDS : TERMINAL_WORDS;
+      throw new Error(EMBEDDED ? words.stoppedEmbedded : words.stopped);
     }
   }
   const data = await res.json().catch(() => ({}));
@@ -664,8 +694,9 @@ function diff(files) {
   if (!known.length) return null;
   return h("div", { class: "diff", role: "table", "aria-label": "Linked files, and whether each changed" },
     known.map((f) => {
-      const changed = f.now !== f.hash;
-      const word = !changed ? "unchanged" : f.now !== "missing" ? "changed" : f.part ? "part not found" : "deleted or moved";
+      const online = f.now === "not downloaded";  // a cloud file kept online only: never read, counts as unchanged
+      const changed = f.now !== f.hash && !online;
+      const word = online ? "not downloaded (not compared)" : !changed ? "unchanged" : f.now !== "missing" ? "changed" : f.part ? "part not found" : "deleted or moved";
       return h("div", { role: "row", style: "display:contents" },
         h("span", { class: "path", role: "cell" }, linkLabel(f)),
         h("span", { class: "hashes", role: "cell" }, h("span", { class: changed ? "now" : "same" }, word)));
@@ -1243,11 +1274,12 @@ function renderTools() {
       exp),
     h("section", { "aria-labelledby": "uninstall-h" },
       h("h2", { class: "section", id: "uninstall-h" }, "Uninstall"),
-      h("div", { class: "panel note" },
-        h("p", {}, "To remove Mnemolith completely, run this in a terminal. It disconnects every tool, stops the engine, and asks before deleting your memories."),
-        h("code", { class: "cmd" }, "mnemolith uninstall"),
-        h("p", {}, "Then remove the program itself:"),
-        h("code", { class: "cmd" }, t.uninstall))));
+      PLAIN ? h("div", { class: "panel note" }, h("p", {}, PLAIN_WORDS.uninstall))
+            : h("div", { class: "panel note" },
+                h("p", {}, TERMINAL_WORDS.uninstall),
+                h("code", { class: "cmd" }, TERMINAL_WORDS.uninstallCommand),
+                h("p", {}, "Then remove the program itself:"),
+                h("code", { class: "cmd" }, t.uninstall))));
 }
 
 // What gets a fresh draft once the files moved on: reloading redoes a rules draft, but an AI tool's draft only
@@ -1535,7 +1567,7 @@ function renderTeam() {
     h("p", { class: "lede" }, `Shared with everyone on this repo, as files in ${t.folder}/. To share one of your own memories, open it below and choose Share with team. Mnemolith never commits: changes here are yours to review and commit.`),
     t.ignored ? h("p", { class: "draft-warn", style: "margin:0 0 12px" }, `${t.folder}/ is ignored by this repo’s .gitignore, so it won’t reach your team until that’s changed.`) : null,
     rows.length ? h("div", { class: "panel" }, rows)
-                : h("div", { class: "panel calm" }, pip("active"), h("span", {}, h("strong", {}, "Nothing shared yet. "), "Open one of your memories below and choose Share with team, or have Claude Code draft starter memories for the whole repo: run ", h("span", { class: "mono" }, "mnemolith team draft"), " in a terminal.")),
+                : h("div", { class: "panel calm" }, pip("active"), h("span", {}, h("strong", {}, "Nothing shared yet. "), ...(PLAIN ? [PLAIN_WORDS.nothingShared] : [TERMINAL_WORDS.nothingShared, h("span", { class: "mono" }, TERMINAL_WORDS.draftCommand), TERMINAL_WORDS.nothingSharedEnd]))),
     h("div", { class: "team-foot" },
       sync, t.index_outdated ? h("span", {}, `${t.index} (the one-line list for teammates without Mnemolith) doesn’t match these files any more.`) : null,
       h("span", {}, t.ai ? "AI tools may share when you ask." : "Only you can share."), ai, leave,
@@ -1781,7 +1813,7 @@ function renderNote() {
       put(found, r.files.length ? r.files.map((f) => h("li", {}, h("button", { type: "button", onclick: () => {
         if (!n.links.some((l) => l.path === f.path && !l.part)) n.links.push({ ...f, part: "", part_kind: "" });
         renderPicked(); status.textContent = `Linked ${f.name}.`;
-      } }, linkLabel(f)))) : h("li", { class: "found-more" }, search.value.trim() ? `No files match “${search.value.trim()}”.` : "This folder has no files to link."));
+      } }, linkLabel(f), f.downloaded === false ? h("span", { class: "line" }, " not downloaded") : null))) : h("li", { class: "found-more" }, search.value.trim() ? `No files match “${search.value.trim()}”.` : "This folder has no files to link."));
     } catch (e) { status.textContent = ""; error.textContent = e.message; }
   };
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(lookUp, 200); });
@@ -1798,7 +1830,8 @@ function renderNote() {
     put(picked, n.links.map((l, i) => {
       const remove = h("button", { class: "btn icon-only", type: "button", "aria-label": `Remove ${l.name}${l.part ? `, ${partWords(l)}` : ""}`,
         onclick: () => { n.links.splice(i, 1); renderPicked(Math.min(i, n.links.length - 1)); status.textContent = `Removed ${l.name}.`; } }, icon("close", 12));
-      const partButton = !(l.has_parts ?? l.text) ? null : l.part
+      const partButton = l.downloaded === false ? h("span", { class: "help" }, "Not downloaded on this computer: open it once to link one part")
+        : !(l.has_parts ?? l.text) ? null : l.part
         ? h("button", { class: "linkish", type: "button", onclick: () => { l.part = ""; l.part_kind = ""; renderPicked(i); status.textContent = `${l.name}: whole file.`; } }, "Link the whole file instead")
         : h("button", { class: "linkish", type: "button", "aria-expanded": "false", onclick: (e) => partPicker(l, i, item, e.currentTarget) }, "Link only one part…");
       const item = h("li", {}, linkLabel(l), h("span", { class: "row-actions" }, partButton, remove));
@@ -1955,8 +1988,9 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 // ---------- start ----------
 (async function start() {
   if (!TOKEN) {
-    renderBlocker("Open the dashboard from your terminal",
-      h("p", {}, "For your security, this page only works when opened by ", h("code", {}, "mnemolith ui"), ", which gives it a one-time key."));
+    if (PLAIN) renderBlocker(PLAIN_WORDS.noKeyTitle, h("p", {}, PLAIN_WORDS.noKey));
+    else renderBlocker(TERMINAL_WORDS.noKeyTitle,
+      h("p", {}, TERMINAL_WORDS.noKey, h("code", {}, TERMINAL_WORDS.noKeyCommand), TERMINAL_WORDS.noKeyEnd));
     return;
   }
   try {

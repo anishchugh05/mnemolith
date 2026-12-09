@@ -29,7 +29,7 @@ def new_repo(root):
 
 def commit(root, rel, text, message="change"):
     (root / rel).parent.mkdir(parents=True, exist_ok=True)
-    (root / rel).write_text(text)
+    (root / rel).write_text(text, encoding="utf-8")
     git(root, "add", ".")
     git(root, "commit", "-q", "-m", message)
 

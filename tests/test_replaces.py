@@ -16,7 +16,7 @@ import warnings
 import pytest
 import redis
 
-from mnemolith import engine, server
+from mnemolith import engine, hints, server
 
 
 # ---------- the engine stood in for ----------
@@ -140,7 +140,7 @@ def test_an_engine_from_an_older_version_is_named_and_nothing_is_retired(standin
         raise redis.ResponseError("unknown MEM.ADD option 'REPLACES'")
     monkeypatch.setattr(server, "add_memory", old_engine)
     reply = server.remember("X uses a 2 s budget.", replaces="m12")
-    assert reply == server.OLD_ENGINE
+    assert reply == hints.old_engine()
     assert reply.startswith("Not saved: the running Mnemolith engine is older") and "`mnemolith start`" in reply
     assert standin.sent("MEM.STATUS") == [] and standin.memories["m12"]["status"] == "active"
 

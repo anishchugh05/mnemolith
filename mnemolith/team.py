@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from . import config, server
+from . import config, gitutil, hints, server
 
 FORMAT = 1  # the `mnemolith:` number in each file; raised if the format ever changes incompatibly
 FOLDER = ".mnemolith/team"
@@ -124,7 +124,14 @@ def folder(root: Path) -> Path:
 
 
 def exists(root: Path) -> bool:
-    return folder(root).is_dir()
+    """Whether this repo has a team memory that can be used here: never when git can't be used on this computer
+    (gitutil.blocked), because team memory is kept and shared through git."""
+    return folder(root).is_dir() and not gitutil.blocked(root)
+
+
+def needs_git(root: Path) -> bool:
+    """This person uses the repo's team memory, but git can't be used on this computer, so it's off (see exists)."""
+    return folder(root).is_dir() and _key(root) in config.team_repos() and gitutil.blocked(root)
 
 
 def _unquote(value: str) -> str:
@@ -289,8 +296,11 @@ def is_binary(path: Path) -> bool:
     if path.suffix.lower() in BINARY_SUFFIXES:
         return True
     try:
+        server.must_be_here(path)  # not downloaded: raised, so no caller goes on to read it as text
         with open(path, "rb") as f:
             return b"\0" in f.read(BINARY_SNIFF)
+    except server.NotDownloaded:
+        raise
     except OSError:
         return False
 
@@ -310,13 +320,13 @@ def _git_list(root: Path, under: str = ""):
     """`git ls-files -co --exclude-standard [-- under]` as a list; None when this isn't a git repo or there's no
     git; GIT_FAILED when it is a repo but git failed or was too slow."""
     try:
-        out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", *(["--", under] if under else [])],
-                             cwd=root, capture_output=True, text=True, timeout=10)
+        out = gitutil.run(root, "ls-files", "-co", "--exclude-standard", *(["--", under] if under else []),
+                          capture_output=True, text=True, timeout=10, encoding="utf-8")
         if out.returncode == 0:
             return [f for f in out.stdout.splitlines() if f]
         if server.git_top_of(root) is not None:
             return GIT_FAILED
-    except subprocess.SubprocessError:
+    except (subprocess.SubprocessError, UnicodeDecodeError):  # a name that isn't UTF-8 is never guessed at
         return GIT_FAILED
     except OSError:
         pass  # no git
@@ -337,20 +347,44 @@ def _listing(root: Path, under: str = "", limit: int = 0,
     return _walk(root, under, limit, _clock() + SEARCH_SECONDS if deadline is None else deadline)
 
 
+# Windows reparse points. Only a link is skipped: a junction or mounted folder (IO_REPARSE_TAG_MOUNT_POINT,
+# 0xA0000003), a symlink (IO_REPARSE_TAG_SYMLINK, 0xA000000C) or another name surrogate (a WSL symlink, ...). Cloud
+# files (IO_REPARSE_TAG_CLOUD 0x9000001A and CLOUD_1..F 0x9000x01A: "Used by the Cloud Files filter, for files
+# managed by a sync engine such as Microsoft OneDrive") and every other tag are real files and folders, walked as
+# usual. Microsoft, Reparse Point Tags, https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-point-tags:
+# "N: Name surrogate bit. If this bit is set, the file or directory represents another named entity in the system";
+# and for the values Microsoft's Open Specifications, [MS-FSCC] section 2.1.2.1 "Reparse Tags". Python's os.stat
+# treats exactly these as links ("passing follow_symlinks=False will disable following all name-surrogate reparse
+# points"). The tag comes with the folder's listing: DirEntry.stat(follow_symlinks=False)
+# "only requires a system call if follow_symlinks is True" on Windows, and CPython fills st_reparse_tag from the
+# listing's dwReserved0 (DirEntry_from_find_data).
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+NAME_SURROGATE = 0x20000000
+WINDOWS_WALK = os.name == "nt"
+
+
+def _reparse(entry: os.DirEntry) -> Tuple[int, int]:
+    """(attributes, reparse tag) of an entry, from the folder's listing; (0, 0) where there are none."""
+    st = entry.stat(follow_symlinks=False)
+    return getattr(st, "st_file_attributes", 0) or 0, getattr(st, "st_reparse_tag", 0) or 0
+
+
 def _not_a_real_folder(entry: os.DirEntry, device: Optional[int]) -> bool:
-    """Whether the walk must not go into this entry: a symlink, a Windows junction or other reparse point, or a
-    folder on another device (a mount point)."""
+    """Whether the walk must not go into (or list) this entry: a symlink, a Windows junction, mounted folder or
+    other link-type reparse point, or a folder on another device (a mount point). A cloud file or folder (OneDrive)
+    is real: it's listed and walked."""
     if entry.is_symlink():
         return True
     junction = getattr(entry, "is_junction", None)  # Python 3.12+
     if junction is not None and junction():
         return True
     try:
+        if WINDOWS_WALK:
+            attributes, tag = _reparse(entry)
+            return bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT) and bool(tag & NAME_SURROGATE)
         st = entry.stat(follow_symlinks=False)
     except OSError:
         return True
-    if os.name == "nt":
-        return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
     return device is not None and entry.is_dir(follow_symlinks=False) and st.st_dev != device
 
 
@@ -362,7 +396,7 @@ def _walk(root: Path, under: str, limit: int, deadline: float) -> Tuple[List[str
     found: List[str] = []
     start = root / under if under else root
     try:
-        device = None if os.name == "nt" else os.stat(start).st_dev
+        device = None if WINDOWS_WALK else os.stat(start).st_dev
     except OSError:
         device = None
     stack = [start]
@@ -651,13 +685,15 @@ def _part_print(target: Path, path: str, name: str, like: Optional[str] = None, 
     from . import dochash
     if dochash.has_parts(path) and not as_before(path, like):
         return dochash.part_hash(target, name, stop)
+    server.must_be_here(target)
     return _section_print(target.read_bytes().decode("utf-8", errors="replace"), name, is_markdown(path))
 
 
 def _now(root: Path, link: str, like: Optional[str] = None, changing: bool = False) -> str:
     """The fingerprint of a linked file, folder or part of a file as it is now; "missing" if it's gone (or, for
     a folder, empty or too big to follow). A folder's fingerprint covers the names and contents of its files, by
-    their bytes. `like`: the saved fingerprint it will be compared with (see _file_print and _part_print). `changing`: a
+    their bytes. server.NOT_DOWNLOADED for a cloud file not on this computer, or a folder holding
+    one: never read. `like`: the saved fingerprint it will be compared with (see _file_print and _part_print). `changing`: a
     file that kept changing, or a PDF that couldn't be read just now, raises server.FileChanging instead."""
     try:
         path, name = split_link(root, link)
@@ -665,18 +701,24 @@ def _now(root: Path, link: str, like: Optional[str] = None, changing: bool = Fal
         if name:
             if not target.is_file():
                 return "missing"
+            if server.not_downloaded(target):
+                return server.NOT_DOWNLOADED
             return _part_print(target, path, name, like)
         if target.is_file():
-            return _file_print(target, like=like)
+            return server.NOT_DOWNLOADED if server.not_downloaded(target) else _file_print(target, like=like)
         if not target.is_dir():
             return "missing"
         names = _folder_files(root, path)
         if not names:
             return "missing"
+        if any(server.not_downloaded(root / file) for file in names):
+            return server.NOT_DOWNLOADED  # its fingerprint would need every file's bytes
         h = hashlib.sha1()
         for file in names:
             h.update(f"{file}\0{fingerprint(root / file)}\n".encode("utf-8"))
         return h.hexdigest()[:12]
+    except server.NotDownloaded:
+        return server.NOT_DOWNLOADED
     except OSError as e:
         if changing and isinstance(e, server.FileChanging):
             raise
@@ -713,6 +755,7 @@ def _has_part(root: Path, file: str, name: str, saved: str, budget: Optional["Se
             return dochash.part_hash(target, name, stop=budget.read_limit(size)) == saved
         if size > MAX_MOVE_SIZE:
             return False
+        server.must_be_here(target)
         text = target.read_bytes().decode("utf-8", errors="replace")
     except pdfpart.Busy:
         raise
@@ -934,7 +977,7 @@ def _changed(mem: Memory, root: Path) -> List[str]:
             if isinstance(e, pdfpart.Busy):
                 continue  # a PDF that couldn't be read just now: nothing is known, so nothing is said
             now = "missing"  # a file being written, as before
-        if now == saved:
+        if now in (saved, server.NOT_DOWNLOADED):  # not downloaded here: unchanged, as far as this computer can tell
             continue
         what = describe(link, root)
         if now != "missing":
@@ -968,8 +1011,7 @@ def _need(root: Path, name: str) -> Memory:
     if not mem.readable:
         raise TeamError(f"{mem.name} was written by a newer Mnemolith. Update Mnemolith to change it.")
     if conflicted(mem):
-        raise TeamError(f"{mem.name} is in conflict: two people changed it. Settle that first with "
-                        f"`mnemolith team keep {mem.name} mine` (or `theirs`), or by editing the file.")
+        raise TeamError(hints.team_conflict(mem.name))
     if mem.problem:
         raise TeamError(f"{mem.name} can't be read: {mem.problem}. Fix {mem.path.relative_to(root).as_posix()} first.")
     return mem
@@ -997,6 +1039,17 @@ def _relink(root: Path, mem: Memory) -> None:
                         f"`files:` in {mem.path.relative_to(root).as_posix()} (or point it at the right file), "
                         f"then confirm again; or retire the memory.")
     mem.files = [(link, _now(root, link)) for link in dict.fromkeys(links)]
+    _refuse_not_downloaded(mem.files, root)
+
+
+def _refuse_not_downloaded(files, root: Optional[Path] = None) -> None:
+    """A fingerprint can't be recorded for a file that isn't downloaded (or that Windows couldn't say about): say
+    so, and change nothing."""
+    online = [link for link, now in files if now == server.NOT_DOWNLOADED]
+    if online:
+        raise TeamError(server.not_here_sentence(
+            [(link, server.cloud_state(root / split_link(root, link)[0]) if root else server.ONLINE)
+             for link in online]))
 
 
 def confirm(root: Path, name: str, by: str = "") -> Memory:
@@ -1054,8 +1107,9 @@ def _key(root: Path) -> str:
 
 
 def joined(root: Path) -> bool:
-    """Whether this person chose to use this repo's team memory. Stored on their machine, not in the repo."""
-    return _key(root) in config.team_repos()
+    """Whether this person chose to use this repo's team memory. Stored on their machine, not in the repo.
+    False while git can't be used on this computer (needs_git): team memory is off then."""
+    return _key(root) in config.team_repos() and not gitutil.blocked(root)
 
 
 def _set_joined(root: Path, on: bool) -> None:
@@ -1068,7 +1122,7 @@ def _set_joined(root: Path, on: bool) -> None:
 
 def _ignored(root: Path) -> bool:
     try:
-        out = subprocess.run(["git", "check-ignore", "-q", FOLDER + "/README.md"], cwd=root, capture_output=True, timeout=5)
+        out = gitutil.run(root, "check-ignore", "-q", FOLDER + "/README.md", capture_output=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return False
     return out.returncode == 0
@@ -1085,6 +1139,7 @@ def ensure_merge_rule(root: Path) -> bool:
     Returns whether the file changed."""
     path = root / ATTRIBUTES
     try:
+        server.must_be_here(path)  # kept online only (Windows): neither read nor written, the rule isn't added
         raw = path.read_bytes().decode("utf-8", errors="replace") if path.exists() else ""
     except OSError:
         return False
@@ -1357,7 +1412,7 @@ INDEX_NOTE = ("<!-- Generated by Mnemolith from .mnemolith/team/memories/. Don't
 
 def author(root: Path) -> str:
     try:
-        out = subprocess.run(["git", "config", "user.name"], cwd=root, capture_output=True, text=True, timeout=5)
+        out = gitutil.run(root, "config", "user.name", capture_output=True, text=True, timeout=5, encoding="utf-8")
     except (OSError, subprocess.SubprocessError):
         return ""
     return out.stdout.strip() if out.returncode == 0 else ""
@@ -1394,7 +1449,7 @@ def add(root: Path, text: str, files: Optional[List[str]] = None, allow_soft: bo
     if _too_long(text):
         raise TeamError("Not shared. " + _too_long(text))
     if not exists(root):
-        raise TeamError(f"This repo has no team memory yet. Start one with `mnemolith team init`.")
+        raise TeamError(hints.team_none_yet())
     # the same check as personal links; `stored`: links saved before (promote), see server.hash_in_part's proven
     problem = server.link_problem(files or [], root, proven=stored)
     if problem:
@@ -1408,6 +1463,7 @@ def add(root: Path, text: str, files: Optional[List[str]] = None, allow_soft: bo
         now = _now(root, path)
         if now != "missing":
             linked.append((path, now))
+    _refuse_not_downloaded(linked, root)
     parts = {split_link(root, link)[0] for link, _ in linked if split_link(root, link)[1]}
     linked = [(link, fp) for link, fp in linked if link not in parts]  # a part of a file replaces the whole file
     if max_files is not None:
@@ -1454,8 +1510,7 @@ def promote(root: Path, project: str, memory_id: str, allow_soft: bool = False) 
                         f"so it can't be shared. Confirm or fix it first.")
     same = similar(root, d["text"])
     if same:
-        raise TeamError(f"Not shared: the team already has this as {same.name}: \"{same.one_line[:200]}\" "
-                        f"If yours says something more, edit that one: `mnemolith team edit {same.name} \"...\"`.")
+        raise TeamError(hints.team_edit_that(same.name, same.one_line[:200]))
     paths = [f.rsplit("@", 1)[0] for f in d["files"].split(",") if f]
     # a part link with "#" in its name, saved before those were refused, points at nothing: left out, and said
     dropped = [p for p in paths if server.hash_in_part(p, root, proven=True)]
@@ -1476,9 +1531,7 @@ def unshare(root: Path, project: str, name: str) -> Tuple[Memory, str]:
         raise TeamError(f"{mem.name} is already {mem.status}.")
     size = len(" ".join(mem.text.split()))  # a personal memory has the same limit as one saved with remember
     if size > server.MAX_FACT:
-        raise TeamError(f"{mem.name} is {size:,} characters, too long for one personal memory (the limit is "
-                        f"{server.MAX_FACT:,}). Nothing changed. Shorten it first with `mnemolith team edit {mem.name} "
-                        f"\"...\"`, then take it back.")
+        raise TeamError(hints.team_too_long(mem.name, size, server.MAX_FACT))
     paths = []
     for link, _ in mem.files:
         path, name = split_link(root, link)
@@ -1613,15 +1666,20 @@ def write_index(root: Path) -> bool:
 def notes_to_import(root: Path) -> dict:
     """Notes in CLAUDE.md, AGENTS.md and Cursor rules that could become team memories: {notes, held_back_count,
     more}. Leaves out what the team already has, anything that fails the secret check, and notes that don't
-    read like a fact about the project."""
+    read like a fact about the project. A notes file kept online only (Windows: server.not_downloaded) isn't
+    read: it's listed in not_downloaded."""
     from . import portability
     have = {" ".join(m.text.lower().split()).rstrip(".") for m in load(root)}
     files = portability.note_files(root)
     rels = [p.relative_to(root).as_posix() for p in files]
-    notes, seen, held_back_count = [], set(), 0
+    notes, seen, held_back_count, online = [], set(), 0, []
     for path, rel in zip(files, rels):
         try:
+            server.must_be_here(path)
             raw = path.read_text(encoding="utf-8", errors="replace")
+        except server.NotDownloaded:
+            online.append(rel)
+            continue
         except OSError:
             continue
         for found in portability.split_notes(raw):
@@ -1637,7 +1695,8 @@ def notes_to_import(root: Path) -> dict:
                 held_back_count += 1
                 continue
             notes.append({"text": text, "files": linked, "from": rel})
-    return {"notes": notes[:MAX_IMPORT], "more": max(0, len(notes) - MAX_IMPORT), "held_back_count": held_back_count}
+    return {"notes": notes[:MAX_IMPORT], "more": max(0, len(notes) - MAX_IMPORT), "held_back_count": held_back_count,
+            "not_downloaded": online}
 
 
 def import_notes(root: Path) -> List[Memory]:
@@ -1823,7 +1882,8 @@ def _cursor_binary() -> Optional[str]:
     if not found:
         return None
     try:
-        out = subprocess.run([found, "--help"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        out = subprocess.run([found, "--help"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL,
+                             encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
     return found if "cursor" in (out.stdout + out.stderr).lower() else None
@@ -1833,7 +1893,8 @@ def _runs(binary: str) -> bool:
     """Whether a tool's command actually starts. A command on PATH can still be broken: a launcher whose real
     program is missing, or one the system blocked."""
     try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                             encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return False
     return out.returncode == 0
@@ -2007,16 +2068,26 @@ def git_state(root: Path) -> set:
 
 
 def pointer_files(root: Path) -> List[Path]:
-    """Notes files AI tools read on their own (CLAUDE.md, AGENTS.md) that don't point at mnemolith.md yet."""
+    """Notes files AI tools read on their own (CLAUDE.md, AGENTS.md) that don't point at mnemolith.md yet. One kept
+    online only isn't read, so it isn't listed (pointer_files_not_downloaded)."""
     out = []
     for name in ("CLAUDE.md", "AGENTS.md"):
         path = root / name
         try:
-            if path.is_file() and POINTER_MARK not in path.read_text(encoding="utf-8", errors="replace"):
+            if not path.is_file():
+                continue
+            server.must_be_here(path)
+            if POINTER_MARK not in path.read_text(encoding="utf-8", errors="replace"):
                 out.append(path)
-        except OSError:
+        except OSError:  # server.NotDownloaded too
             pass
     return out
+
+
+def pointer_files_not_downloaded(root: Path) -> List[Path]:
+    """CLAUDE.md and AGENTS.md when they're kept online only (Windows): neither read nor written."""
+    return [root / name for name in ("CLAUDE.md", "AGENTS.md")
+            if (root / name).is_file() and server.not_downloaded(root / name)]
 
 
 def add_pointer(root: Path) -> List[Path]:
@@ -2024,6 +2095,10 @@ def add_pointer(root: Path) -> List[Path]:
     reads that file by itself; they do read these."""
     done = []
     for path in pointer_files(root):
+        try:
+            server.must_be_here(path)  # went online only since it was listed: left alone
+        except server.NotDownloaded:
+            continue
         raw = path.read_bytes().decode("utf-8", errors="replace")
         newline = "\r\n" if "\r\n" in raw else "\n"
         gap = "" if not raw else newline if raw.endswith(("\n", "\r")) else newline * 2
@@ -2040,7 +2115,7 @@ def add_pointer(root: Path) -> List[Path]:
 
 def _git(root: Path, *args: str) -> Optional[str]:
     try:
-        out = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=30)
+        out = gitutil.run(root, *args, capture_output=True, text=True, timeout=30, encoding="utf-8")
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout if out.returncode == 0 else None
@@ -2049,7 +2124,7 @@ def _git(root: Path, *args: str) -> Optional[str]:
 def _git_bytes(root: Path, *args: str) -> Optional[bytes]:
     """_git's output as bytes, for a document's version from history."""
     try:
-        out = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=30)
+        out = gitutil.run(root, *args, capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout if out.returncode == 0 else None
@@ -2083,6 +2158,8 @@ def pr_check(root: Path, base: str) -> List[dict]:
                     except server.FileChanging:  # a PDF that couldn't be read just now: nothing to say about it
                         continue
                 else:
+                    if server.not_downloaded(root / path):
+                        continue  # not on this computer: nothing to compare it with
                     before = _git(root, "show", f"{start}:{path}")
                     after = (root / path).read_bytes().decode("utf-8", errors="replace") if (root / path).is_file() else None
                     was = _section_print(before, name, is_markdown(path)) if before is not None else "missing"

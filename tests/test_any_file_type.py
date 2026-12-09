@@ -56,9 +56,9 @@ def write_files(root):
     (root / "plan.docx").write_bytes(DOCX)
     (root / "budget.xlsx").write_bytes(XLSX)
     (root / "data").write_bytes(b"no suffix\x00but a NUL byte")
-    (root / "app.py").write_text(CODE)
-    (root / "README.md").write_text("# Notes\n\n## Releasing\n\nTag it.\n")
-    (root / "config.yml").write_text("timeout: 30\n")
+    (root / "app.py").write_text(CODE, encoding="utf-8")
+    (root / "README.md").write_text("# Notes\n\n## Releasing\n\nTag it.\n", encoding="utf-8")
+    (root / "config.yml").write_text("timeout: 30\n", encoding="utf-8")
     (root / "notes-utf16.txt").write_bytes("## Intro\n\nHello\n".encode("utf-16"))
 
 
@@ -209,7 +209,7 @@ def test_mender_rules_give_no_draft_for_a_changed_pdf_and_say_why(repo):
 def test_mender_rules_still_draft_text_files_next_to_the_pdf(repo):
     memory = {"id": "m1", "status": "stale", "text": "The price is multiplied by 1.25 in app.py.",
               "files": server.link_files(["app.py", "report.pdf"], repo)}
-    (repo / "app.py").write_text(CODE.replace("1.25", "1.30"))
+    (repo / "app.py").write_text(CODE.replace("1.25", "1.30"), encoding="utf-8")
     draft = mender.draft_with_rules(memory, repo)
     assert draft and draft["text"] == "The price is multiplied by 1.30 in app.py."
 
@@ -255,7 +255,7 @@ def test_an_ai_draft_works_in_a_plain_folder_and_mend_lists_it(folder, mems, mon
     monkeypatch.chdir(folder)
     mems["m1"] = {"status": "active", "text": "The deploy notes are in readme.md.", "project": "notes",
                   "files": server.link_files(["README.md"], folder)}
-    (folder / "README.md").write_text("# Notes\n\n## Releasing\n\nTag it, then push the tag.\n")
+    (folder / "README.md").write_text("# Notes\n\n## Releasing\n\nTag it, then push the tag.\n", encoding="utf-8")
     server.check_staleness()
     reply = server.propose_fix("m1", "Releasing: tag it, then push the tag.", 'README.md says "push the tag"')
     assert reply.startswith("Draft saved for m1.") and "Unverified" not in reply  # ground found the quote
@@ -277,7 +277,7 @@ def test_list_stale_in_a_plain_folder_shows_what_changed_in_each_file(folder, me
     monkeypatch.chdir(folder)
     mems["m1"] = {"status": "active", "text": "Releasing: tag it.", "project": "notes",
                   "files": server.link_files(["README.md", "report.pdf", "plan.docx"], folder)}
-    (folder / "README.md").write_text("# Notes\n\n## Releasing\n\nTag it, then push the tag.\n")
+    (folder / "README.md").write_text("# Notes\n\n## Releasing\n\nTag it, then push the tag.\n", encoding="utf-8")
     (folder / "report.pdf").write_bytes(PDF + b"edited")
     (folder / "sub").mkdir()
     (folder / "plan.docx").rename(folder / "sub" / "plan.docx")

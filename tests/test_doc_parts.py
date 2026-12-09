@@ -62,9 +62,9 @@ def home(tmp_path, monkeypatch):
 def repo(home):
     root = home / "shop"
     root.mkdir()
-    (root / "README.md").write_text(README)
-    (root / "a#b.md").write_text("# Intro\n\nA file whose name holds a hash.\n")
-    (root / "app.py").write_text("def product(p):\n    return p * 1.25\n")
+    (root / "README.md").write_text(README, encoding="utf-8")
+    (root / "a#b.md").write_text("# Intro\n\nA file whose name holds a hash.\n", encoding="utf-8")
+    (root / "app.py").write_text("def product(p):\n    return p * 1.25\n", encoding="utf-8")
     git(root, "init", "-q")
     git(root, "config", "user.email", "t@example.com")
     git(root, "config", "user.name", "t")
@@ -151,7 +151,7 @@ def test_a_new_link_to_a_missing_file_with_no_hash_in_the_part_is_saved_as_missi
 
 
 def test_a_real_file_whose_name_ends_in_a_hash_is_still_linked_whole(repo):
-    (repo / "notes#").write_text("notes\n")
+    (repo / "notes#").write_text("notes\n", encoding="utf-8")
     assert server.link_problem(["notes#"], repo) == ""
     assert server.link_files(["notes#"], repo).startswith("notes#@") and not server.link_files(
         ["notes#"], repo).endswith("@missing")
@@ -284,7 +284,7 @@ def shared_without_the_link(repo, mems):
     [name] = team_files(repo)
     mem = team._need(repo, name[:-3])
     assert [link for link, _ in mem.files] == ["README.md#Intro"]
-    assert "Using C#" not in mem.path.read_text()
+    assert "Using C#" not in mem.path.read_text(encoding="utf-8")
     assert mems["m1"]["status"] == "superseded"
     return mem
 
@@ -480,7 +480,7 @@ retries = 3
 
 
 def test_a_python_file_with_backticks_in_a_docstring_gives_exactly_todays_section(tmp_path):
-    (tmp_path / "config.py").write_text(PY)
+    (tmp_path / "config.py").write_text(PY, encoding="utf-8")
     # today's section: the first `# Settings` line, the one in the docstring's ``` block, through the next `# `
     assert team.section_text(PY, "Settings") == old_section_text(PY, "Settings") == '# Settings\nexample = 1\n```\n"""'
     assert team._now(tmp_path, "config.py#Settings") == old_print(PY, "Settings")
@@ -489,16 +489,16 @@ def test_a_python_file_with_backticks_in_a_docstring_gives_exactly_todays_sectio
 
 def test_a_markdown_link_is_read_with_fences_by_now(tmp_path):
     # what personal and team part hashes are made of: an edit after the fence changes the part now
-    (tmp_path / "guide.md").write_text(FENCED)
-    (tmp_path / "guide.txt").write_text(FENCED)
+    (tmp_path / "guide.md").write_text(FENCED, encoding="utf-8")
+    (tmp_path / "guide.txt").write_text(FENCED, encoding="utf-8")
     before = team._now(tmp_path, "guide.md#Install")
-    (tmp_path / "guide.md").write_text(FENCED.replace("Then restart.", "Then restart twice."))
+    (tmp_path / "guide.md").write_text(FENCED.replace("Then restart.", "Then restart twice."), encoding="utf-8")
     assert team._now(tmp_path, "guide.md#Install") != before
     assert team._now(tmp_path, "guide.txt#Install") == old_print(FENCED, "Install")  # not Markdown: as before
 
 
 def test_the_moved_part_search_reads_markdown_with_fences(tmp_path):
-    (tmp_path / "moved.md").write_text(FENCED)
+    (tmp_path / "moved.md").write_text(FENCED, encoding="utf-8")
     saved = team._section_print(FENCED, "Install", True)
     assert team._has_part(tmp_path, "moved.md", "Install", saved)
 
@@ -510,22 +510,22 @@ def test_mender_compares_the_whole_markdown_section(tmp_path):
 
 
 def test_team_pr_check_sees_an_edit_after_a_fence(repo):
-    (repo / "guide.md").write_text(FENCED)
+    (repo / "guide.md").write_text(FENCED, encoding="utf-8")
     team.init(repo)
     team.add(repo, "Install runs pip, then a restart.", ["guide.md#Install"])
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "two")
-    (repo / "guide.md").write_text(FENCED.replace("Then restart.", "Then restart twice."))
+    (repo / "guide.md").write_text(FENCED.replace("Then restart.", "Then restart twice."), encoding="utf-8")
     found = team.pr_check(repo, "HEAD")
     assert [f["why"] for f in found] == [["`Install` in `guide.md` changed"]]
 
 
 def test_mender_finds_the_old_version_of_a_markdown_part(repo):
-    (repo / "guide.md").write_text(FENCED)
+    (repo / "guide.md").write_text(FENCED, encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "two")
     saved = team._now(repo, "guide.md#Install")
-    (repo / "guide.md").write_text(FENCED.replace("Then restart.", "Then restart twice."))
+    (repo / "guide.md").write_text(FENCED.replace("Then restart.", "Then restart twice."), encoding="utf-8")
     assert mender.team_old_blob(repo, "guide.md#Install", saved) is not None
 
 

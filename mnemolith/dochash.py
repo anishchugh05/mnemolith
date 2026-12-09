@@ -652,7 +652,8 @@ def parts(path: Path) -> tuple:
     .pdf (pages with text: {"name": "page-3", "kind": "page", "page": 3}) a link can point at, in order, and a
     problem: "" or UNREADABLE (the file can't be read; no parts). Each name listed finds that part (part_state);
     names a link can't hold (NOT_IN_NAMES) aren't listed. At most MAX_PARTS. Raises server.FileChanging if the file
-    kept changing while it was read."""
+    kept changing while it was read, and server.NotDownloaded for a cloud file kept online only (never read)."""
+    server.must_be_here(path)
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         from . import pdfpart

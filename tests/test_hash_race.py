@@ -66,7 +66,7 @@ def changing(monkeypatch, path: Path, times: int) -> list:
 
 
 def git_hash(path: Path) -> str:
-    return subprocess.run(["git", "hash-object", str(path)], capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["git", "hash-object", str(path)], capture_output=True, text=True, check=True, encoding="utf-8").stdout.strip()
 
 
 def test_a_file_that_settles_on_the_second_read_gets_the_hash_of_its_final_bytes(home, monkeypatch):  # (a), (b)
