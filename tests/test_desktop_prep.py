@@ -460,7 +460,7 @@ SAMPLES = {
     "team_too_long": ("deploy", 2500, 2000),
     "team_conflict": ("deploy",),
     # added with the open_dashboard tool and the version rule (tests/test_desktop_tools.py); new, not "as before"
-    "engine_flip": (),
+    "engine_flip": ("0.5.0",),  # a stable version; the pre-release wording is tested in test_desktop_tools.py
     "newer_engine": ("0.6.0", "0.5.0"),
     "dashboard_opened": ("http://127.0.0.1:7381/#token=t",),
     "dashboard_not_opened": ("http://127.0.0.1:7381/#token=t",),
@@ -527,7 +527,8 @@ TERMINAL = {
     "team_conflict": "deploy is in conflict: two people changed it. Settle that first with `mnemolith team keep "
                      "deploy mine` (or `theirs`), or by editing the file.",
     "engine_flip": "Another, older copy of Mnemolith on this computer keeps restarting the engine with its own "
-                   "version, so the two take turns restarting it. Update that copy to stop this: the installer at "
+                   "version, so the two take turns restarting it. Every copy of Mnemolith on this computer should be "
+                   "the same version: update that copy to stop this. The installer at "
                    "https://mnemolith.dev/install.html upgrades a copy it installed, or run `uv tool upgrade "
                    "mnemolith` (or your pipx or pip upgrade) for a copy installed another way.",
     "newer_engine": "It was started by Mnemolith 0.6.0, newer than this install (0.5.0), so it was left running: "

@@ -163,6 +163,20 @@ pipx install mnemolith
 pip install mnemolith        # Python 3.11+
 ```
 
+Those, and the installer, give you the latest stable release. To try the 0.5.0b1 beta (a pre-release) instead, ask for
+that exact version, then run `mnemolith setup`:
+
+```sh
+pip install mnemolith==0.5.0b1
+uv tool install mnemolith==0.5.0b1
+pipx install mnemolith==0.5.0b1
+```
+
+Plain `pip install mnemolith` and `uv tool install mnemolith` don't pick a pre-release, and neither does the installer.
+The exact version is better than `pip install --pre`, which also lets in pre-releases of the libraries Mnemolith uses.
+Your memories stay in `~/.mnemolith` either way. When 0.5.0 is out, `uv tool install mnemolith@latest` moves a
+uv install off the beta pin.
+
 `setup` starts the engine in the background, downloads the embedding model once (about 90 MB), and connects every
 supported AI tool it finds on your machine: **Claude Code, Claude Desktop, Cursor, and Codex**. That's it. Open your
 AI tool in any project folder, a git repo or not, and try:
@@ -179,7 +193,7 @@ Only use Claude Code? You can install Mnemolith as a plugin instead, with no set
 /plugin install mnemolith@mnemolith
 ```
 
-The plugin ([plugin/](plugin)) runs the same server and adds a `/mnemolith:dashboard` command. Use the plugin or
+The plugin ([plugin/](plugin)) runs the same server and adds a `/mnemolith:dashboard` command. The plugin follows stable releases, so during the 0.5 beta it runs 0.4.5. Use the plugin or
 `setup`, not both, or Claude sees the tools twice.
 
 The engine runs on Java 11+. If you have it, it's used. If you don't, Mnemolith downloads a private copy (about
@@ -227,6 +241,8 @@ memories as project instructions, so review new ones in `mnemolith ui` the way y
 | `mnemolith doctor` | Checks everything and tells you how to fix what's wrong |
 | `mnemolith list` / `recall "query"` / `explain m1` | Look at memories from the terminal |
 | `mnemolith sync` | Writes current memories into `AGENTS.md` / `CLAUDE.md` |
+| `mnemolith check` | Retires memories whose linked files changed (the same check as the `check_stale` tool) |
+| `mnemolith promote m42` | Shares one of your memories with your team: it moves to the repo's [team memory](#team-memory) |
 | `mnemolith mender on` / `off` | Turns [Mender](#mender-drafted-fixes-for-stale-memories) on or off; `mnemolith mend` drafts fixes for this project now |
 | `mnemolith connect cursor` | Connects one tool: `claude-code`, `claude-desktop`, `cursor` or `codex` (`--print` shows config for any other MCP tool; `--folder <path>` picks Claude Desktop's project folder) |
 | `mnemolith start` / `stop` | Runs or stops the engine (it also starts on its own when a tool needs it) |
@@ -415,6 +431,7 @@ Installed some other way? Install `mnemolith` the same way, run `mnemolith setup
 | `sync_to_files()` | Writes current memories into `AGENTS.md` / `CLAUDE.md` (also: `mnemolith sync`). |
 | `list_stale()` | With Mender on: the stale memories, what changed in their files, and which already have a draft. |
 | `propose_fix(id, new_text?, reason?, still_true?, files?)` | With Mender on: drafts a fix for the user to approve in the dashboard. Checked against the code before it's shown. Works for team memories too (`team:<name>`). |
+| `open_dashboard()` | Opens the dashboard in the user's browser, where they can see and fix their memories and approve Mender's drafts. Starts it on the first call and reuses it after; every call opens a new tab. The address it returns only works on this computer, and the dashboard stops when the AI tool closes. |
 | `share_with_team(memory_id? \| fact?, files?)` | In a repo whose team memory you use, after `mnemolith team ai on`: shares a memory with the team as a file in the repo, for you to review and commit. Secret-checked. |
 
 ## Design decisions, and what the measurements said
@@ -722,18 +739,17 @@ Mnemolith is an early, open-source project. These are the production systems in 
 What's coming next, roughly in order. Ideas and pushback are welcome in
 [GitHub issues](https://github.com/anishchugh05/mnemolith/issues).
 
-**Now: team memory (0.4).** One shared memory per repo, kept as plain files and reviewed like code. See
-[Team memory](#team-memory).
+**Now: memory for any folder (0.5, in beta).** Your own memories work in folders that aren't git repos, tied to PDFs,
+Word files and spreadsheets and flagged when those change, so people who aren't developers can use it too. See
+[Parts of Word, Excel and PDF files](#parts-of-word-excel-and-pdf-files). Team memory (0.4), one shared memory per repo
+kept as plain files and reviewed like code, is out: see [Team memory](#team-memory).
 
 **Next: more help in review (December)**
 - **The pull request check, hardened.** A first version is in 0.4 (`mnemolith team action`); it needs use on real
   repos.
 - **`mnemolith.md` kept up to date** after each merge, so nobody runs `mnemolith team sync` by hand.
 
-**Then: memory for any folder (early 2027)**
-- Memories for folders that aren't code, tied to PDFs, Word files and spreadsheets, and flagged when those change,
-  so people who aren't developers can use it too.
-- Later, a desktop app that installs like any other app, with no terminal needed.
+**Later: a desktop app** that installs like any other app, with no terminal needed.
 
 **Always:** the local version stays free and open source.
 
@@ -746,6 +762,23 @@ Mnemolith is v1 and early. It works end to end in automated tests and is now bei
   them; real projects are bigger and messier. In that small repo, the outdated flag didn't change outcomes: Claude
   noticed code changes on its own.
 - **AOF compaction:** the log only grows, and every status change adds a line.
+
+**Limits of the 0.5 beta:**
+- **Windows hasn't been tried by hand on a Windows PC yet.** The tests pass on GitHub's Windows machines. On
+  Windows, a file is hashed the way git stores it, following `core.autocrlf` and `.gitattributes`, so a checkout with CRLF line endings doesn't make memories look stale. A
+  file that OneDrive (or another cloud folder) keeps online only is never opened, so it isn't downloaded: it keeps
+  its saved hash, counts as unchanged and shows as "not downloaded", and so does one whose state Windows won't say.
+  The cache for big files' hashes uses NTFS's change time, and skips a file where Windows can't give it (FAT, some
+  network shares). This code only runs on Windows. Please report problems.
+- **Online-only files on a Mac are read.** There is no "not downloaded" protection outside Windows, so checking a
+  file that iCloud or OneDrive keeps online only reads it, which can download it.
+- **Two installs of different versions share one engine, and the newer version wins.** 0.5 leaves a newer engine
+  running and restarts an older one, never to go back to an older one. Versions up to 0.4.5 restart any engine that
+  isn't their own, newer or not, so a 0.4.5 install (the Claude Code plugin, say) next to a 0.5 one can take turns
+  restarting it. 0.5 notices an older install taking the engine back within 30 minutes of replacing it, and has
+  your AI tell you, once per session, that every copy should be the same version; during a beta it names the exact
+  version to install (like `mnemolith==0.5.0b1`). During the beta the Claude Code plugin stays on 0.4.5: don't use
+  it while testing the beta, or remove it.
 
 **Engine limitations:**
 - **Threading:** one OS thread per connection, not an event loop. That's fine for a local tool, but it won't scale to
@@ -785,11 +818,12 @@ crash_test.py                kill -9 crash-safety test
 
 ## Releasing
 
-Bump every version number (`pyproject.toml`, `mnemolith/__init__.py`, `server.json`, and the website) with
-`python3 scripts/bump_version.py 0.4.0`, check `git diff`, commit, then:
+Bump every version number (`pyproject.toml`, `mnemolith/__init__.py`, `server.json`, the tag line below, and, for a
+stable version, the website) with `python3 scripts/bump_version.py 0.5.0b1`, run `uv lock` (the script doesn't touch
+the root `uv.lock`), check `git diff`, commit, then:
 
 ```sh
-git tag v0.4.5 && git push --tags
+git tag v0.5.0b1 && git push --tags
 ```
 
 Once the release is on PyPI, point the Claude Code plugin at it: `python3 scripts/bump_version.py 0.4.0 --plugin`,
@@ -798,6 +832,11 @@ The plugin can't move first, because its lockfile needs the new release to exist
 
 The [release workflow](.github/workflows/release.yml) checks the versions match, builds and smoke-tests the package,
 publishes it to PyPI and the MCP Registry, and creates the GitHub Release.
+
+A pre-release (`0.5.0b1`, or `aN` / `rcN`) goes the same way, with these differences. `bump_version.py` accepts it but
+leaves `docs/` alone, so the website keeps showing the last stable version, and it refuses `--plugin` for it. The
+workflow works out from the tag that it's a pre-release, skips the MCP Registry, and marks the GitHub Release as a
+pre-release. pip and uv don't pick a pre-release unless asked.
 
 ## License
 

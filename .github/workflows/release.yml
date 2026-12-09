@@ -6,9 +6,11 @@
 #    plugin (plugin/) is bumped after the release is on PyPI, since its lockfile needs the release to exist.
 # 2. Builds the package and smoke-tests it (installs it and checks `mnemolith --version`), plus the final
 #    `aether-cache` release that points people to Mnemolith (the project's earlier name).
-# 3. Publishes to PyPI with trusted publishing (no token: PyPI trusts this workflow).
-# 4. Publishes to the official MCP Registry (GitHub OIDC login, no token).
-# 5. Creates the GitHub Release with the built files attached.
+#    It also works out whether the tag is a pre-release (like v0.5.0b1, v0.5.0rc1 or v0.5.0.dev1).
+# 3. Publishes to PyPI with trusted publishing (no token: PyPI trusts this workflow). PyPI knows a pre-release
+#    from its version number, and pip only installs one when asked (`pip install --pre` or `mnemolith==0.5.0b1`).
+# 4. Publishes to the official MCP Registry (GitHub OIDC login, no token). Skipped for a pre-release.
+# 5. Creates the GitHub Release with the built files attached, marked as a pre-release for a pre-release tag.
 name: Release
 
 on:
@@ -21,6 +23,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.kind.outputs.prerelease }}
     steps:
       # Actions are pinned to exact commits (the version is in the comment), so a moved tag can't change what runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +45,17 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Check whether the tag is a pre-release
+        id: kind
+        run: |
+          # PEP 440: a, b, rc or dev right after a number (also the spellings alpha, beta, c, pre and preview),
+          # like 0.5.0a1, 0.5.0b1, 0.5.0rc1 or 0.5.0.dev1. A plain 0.5.0 isn't one.
+          if printf '%s\n' "${GITHUB_REF_NAME#v}" | grep -Eiq '[0-9][-_.]?(a|b|c|rc|alpha|beta|pre|preview|dev)'; then
+            echo "prerelease=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" | tee -a "$GITHUB_OUTPUT"
+          fi
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
 
@@ -85,7 +100,9 @@ jobs:
           skip-existing: true # the final aether-cache release is only uploaded once
 
   mcp-registry:
-    needs: pypi
+    needs: [build, pypi]
+    # Only stable releases go to the registry. A missing answer also skips it.
+    if: needs.build.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
     permissions:
       id-token: write # GitHub OIDC login to the registry
@@ -127,7 +144,7 @@ jobs:
         run: ./mcp-publisher publish
 
   github-release:
-    needs: pypi
+    needs: [build, pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -140,3 +157,5 @@ jobs:
         with:
           files: dist/mnemolith-*
           generate_release_notes: true
+          # A pre-release isn't shown as the repo's "Latest" release. A missing answer counts as a pre-release.
+          prerelease: ${{ needs.build.outputs.prerelease != 'false' }}
