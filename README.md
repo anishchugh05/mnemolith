@@ -163,13 +163,13 @@ pipx install mnemolith
 pip install mnemolith        # Python 3.11+
 ```
 
-Those, and the installer, give you the latest stable release. To try the 0.5.0b1 beta (a pre-release) instead, ask for
+Those, and the installer, give you the latest stable release. To try the 0.5.0b2 beta (a pre-release) instead, ask for
 that exact version, then run `mnemolith setup`:
 
 ```sh
-pip install mnemolith==0.5.0b1
-uv tool install mnemolith==0.5.0b1
-pipx install mnemolith==0.5.0b1
+pip install mnemolith==0.5.0b2
+uv tool install mnemolith==0.5.0b2
+pipx install mnemolith==0.5.0b2
 ```
 
 Plain `pip install mnemolith` and `uv tool install mnemolith` don't pick a pre-release, and neither does the installer.
@@ -250,6 +250,20 @@ memories as project instructions, so review new ones in `mnemolith ui` the way y
 
 If `mnemolith` isn't found after installing, run `uv tool update-shell` and open a new terminal. Port 7380 taken?
 Set `MNEMOLITH_PORT` and run `setup` again. To uninstall: `mnemolith uninstall`, then `uv tool uninstall mnemolith`.
+
+### Claude Desktop extension (beta)
+
+If you only use Claude Desktop, you can install Mnemolith as a Claude Desktop extension instead, without a terminal.
+Download `mnemolith-0.5.0b2.mcpb` from the [GitHub release](https://github.com/anishchugh05/mnemolith/releases)
+and install it in Claude Desktop. You need to be signed in to Claude. Double-click the downloaded file, or in Claude
+Desktop go to Settings › Extensions › Advanced settings › Install Extension… (the menu may be named differently in
+newer versions). Claude Desktop asks which folder Mnemolith should remember things for. Pick the one you usually
+work in.
+
+The first run needs an internet connection: on a Mac we measured about 250 MB of downloads and about 700 MB of disk
+space (Windows hasn't been measured yet). The extension is for Apple Silicon Macs (macOS 14 or newer) and 64-bit Windows.
+
+If you use Claude's own memory, add this to your Claude preferences so it checks Mnemolith first: "When I ask what you remember about my files, folder or project, check Mnemolith first."
 
 ## Mender: drafted fixes for stale memories
 
@@ -777,7 +791,7 @@ Mnemolith is v1 and early. It works end to end in automated tests and is now bei
   isn't their own, newer or not, so a 0.4.5 install (the Claude Code plugin, say) next to a 0.5 one can take turns
   restarting it. 0.5 notices an older install taking the engine back within 30 minutes of replacing it, and has
   your AI tell you, once per session, that every copy should be the same version; during a beta it names the exact
-  version to install (like `mnemolith==0.5.0b1`). During the beta the Claude Code plugin stays on 0.4.5: don't use
+  version to install (like `mnemolith==0.5.0b2`). During the beta the Claude Code plugin stays on 0.4.5: don't use
   it while testing the beta, or remove it.
 
 **Engine limitations:**
@@ -819,11 +833,11 @@ crash_test.py                kill -9 crash-safety test
 ## Releasing
 
 Bump every version number (`pyproject.toml`, `mnemolith/__init__.py`, `server.json`, the tag line below, and, for a
-stable version, the website) with `python3 scripts/bump_version.py 0.5.0b1`, run `uv lock` (the script doesn't touch
+stable version, the website) with `python3 scripts/bump_version.py 0.5.0b2`, run `uv lock` (the script doesn't touch
 the root `uv.lock`), check `git diff`, commit, then:
 
 ```sh
-git tag v0.5.0b1 && git push --tags
+git tag v0.5.0b2 && git push --tags
 ```
 
 Once the release is on PyPI, point the Claude Code plugin at it: `python3 scripts/bump_version.py 0.4.0 --plugin`,
@@ -831,14 +845,14 @@ run `uv lock` in `plugin/`, then commit and push.
 The plugin can't move first, because its lockfile needs the new release to exist.
 
 The Claude Desktop extension (`desktop-extension/`) moves the same way, once the release is on PyPI, and it takes
-pre-releases too: `python3 scripts/bump_version.py 0.5.0b1 --extension` sets its pin and its manifest version (in
-semver, `0.5.0-beta.1`). Then run `uv lock` in `desktop-extension/`, and `python3 scripts/build_mcpb.py` to build
-`dist/mnemolith-0.5.0b1.mcpb` (it needs Node.js for `npx`). A plain bump leaves the extension alone.
+pre-releases too: `python3 scripts/bump_version.py 0.5.0b2 --extension` sets its pin and its manifest version (in
+semver, `0.5.0-beta.2`). Then run `uv lock` in `desktop-extension/`, and `python3 scripts/build_mcpb.py` to build
+`dist/mnemolith-0.5.0b2.mcpb` (it needs Node.js for `npx`). A plain bump leaves the extension alone.
 
 The [release workflow](.github/workflows/release.yml) checks the versions match, builds and smoke-tests the package,
 publishes it to PyPI and the MCP Registry, and creates the GitHub Release.
 
-A pre-release (`0.5.0b1`, or `aN` / `rcN`) goes the same way, with these differences. `bump_version.py` accepts it but
+A pre-release (`0.5.0b2`, or `aN` / `rcN`) goes the same way, with these differences. `bump_version.py` accepts it but
 leaves `docs/` alone, so the website keeps showing the last stable version, and it refuses `--plugin` for it. The
 workflow works out from the tag that it's a pre-release, skips the MCP Registry, and marks the GitHub Release as a
 pre-release. pip and uv don't pick a pre-release unless asked.
