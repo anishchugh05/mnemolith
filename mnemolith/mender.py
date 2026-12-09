@@ -1231,7 +1231,7 @@ def describe_stale(project: str, root: Optional[Path], limit: int = 10) -> str:
                     lines.append(f"  {path} changed:\n{body}" + ("\n    ..." if len(diff) > 42 else ""))
         out.append("\n".join(lines))
     more = f"\n\n(and {len(waiting) - limit} more)" if len(waiting) > limit else ""
-    return ("Stale memories waiting for a decision. For each one without a draft, check the code, then call "
+    return ("Stale memories waiting for a decision. For each one without a draft, check the files, then call "
             "propose_fix with what's true now (or still_true=True). Base it only on what you read in the repo, and "
             "say in the reason what you checked. The user approves each draft in the dashboard; nothing changes "
             "until then.\n\n" + "\n\n".join(out) + more + ("\n\n" + team_part if team_part else ""))

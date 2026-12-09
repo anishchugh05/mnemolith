@@ -705,6 +705,40 @@ function diff(files) {
 
 // History details mention links as the engine stores them ("a.py@<hash>"): shown without the hashes
 const plainDetails = (text) => text.replace(/@(?:c\d+-)?[0-9a-f]{7,40}\b|@missing\b|@changing\b/g, "");
+// A reason for going stale in words. The server writes a part as `Pricing` in plan.docx (and older reasons kept the
+// hash too); here it reads: section “Pricing” in plan.docx. The kind comes from the memory's own links (linkLabel's
+// words); with none that matches, the name is just quoted. Only a backticked name followed by what the server and
+// Mender write after a part is changed, so a memory's own text quoted in a reason keeps its backticks. Paths stay as
+// they are, so pathNodes still works on it.
+const FILE_CHANGE = "since this was saved";
+const AFTER_PART = [" in ", " is no longer in ", " wasn't in the saved version of "];
+function plainReason(text, files = []) {
+  const s = plainDetails(String(text));
+  const known = (files || []).filter((f) => f.part).sort((a, b) => b.part.length - a.part.length || b.file.length - a.file.length);
+  let out = "", i = 0;
+  while (i < s.length) {
+    const at = s.indexOf("`", i);
+    if (at < 0) break;
+    out += s.slice(i, at);
+    // one of this memory's own links, by its exact name (a heading may hold backticks) and the file named after it
+    const f = known.find((x) => s.startsWith("`" + x.part + "`", at) &&
+      AFTER_PART.some((w) => {
+        const from = at + x.part.length + 2, end = from + w.length + x.file.length;
+        return s.startsWith(w + x.file, from) && (end >= s.length || /[\s,]/.test(s[end]));  // the whole file name, not a prefix of a longer one
+      }));
+    if (f) {
+      const word = f.part_kind !== "part" && PART_WORD[f.part_kind];
+      out += word ? `${word} “${f.part}”` : `“${f.part}”`;
+      i = at + f.part.length + 2;
+      continue;
+    }
+    const end = s.indexOf("`", at + 1);
+    const name = end > at + 1 ? s.slice(at + 1, end) : "";
+    if (name && !name.includes("\n") && AFTER_PART.some((w) => s.startsWith(w, end + 1))) { out += `“${name}”`; i = end + 1; }
+    else { out += "`"; i = at + 1; }
+  }
+  return out + s.slice(i);
+}
 
 // Engine events -> words a person would use, and the state mark that goes with them
 function describe(event, details = "") {
@@ -1254,7 +1288,7 @@ function renderTools() {
     h("section", { "aria-labelledby": "tools-h" }, toolsIntro, h("div", { class: "panel" }, rows)),
     h("section", { "aria-labelledby": "mender-h" },
       h("h2", { class: "section", id: "mender-h" }, "Mender"),
-      h("p", { class: "lede" }, "Drafts the fix when a code change makes a memory stale, for you to approve. Simple changes are drafted on this computer by plain rules; your AI tool drafts the rest. No API key, and nothing changes until you approve it."),
+      h("p", { class: "lede" }, "When a file a memory depends on changes, Mender drafts a fix for you to approve. Simple changes are drafted on this computer by plain rules; your AI tool drafts the rest. No API key, and nothing changes until you approve it."),
       h("div", { class: "panel mender-row" },
         h("div", {}, h("span", { class: "name", style: "font-weight:500" }, "Drafted fixes for stale memories"),
           h("span", { class: "status" }, pip(on ? "active" : "retired"), state.settings ? (on ? "On" : "Off") : "Checking…"),
@@ -1304,7 +1338,7 @@ function draftBox(m, actions, fold) {
     d.warnings.map((w) => h("p", { class: "draft-warn" }, "Unverified: ", w)),
     d.drifted ? h("p", { class: "draft-warn" }, driftNote(d)) : null,
     d.evidence.length ? h("details", {}, h("summary", {}, `What it’s based on (${d.evidence.length})`),
-      h("ul", {}, d.evidence.map((e) => h("li", {}, h("span", { class: "what" }, pathNodes(e.label)),
+      h("ul", {}, d.evidence.map((e) => h("li", {}, h("span", { class: "what" }, pathNodes(plainReason(e.label, m.files || []))),
         e.detail ? h("pre", {}, e.detail) : null)))) : null);
   if (d.drifted) {
     actions.prepend(h("button", { class: "btn", type: "button", onclick: () => refreshAll().catch((e) => notify(e.message)) }, "Reload"));
@@ -1370,7 +1404,7 @@ function renderAttention() {
       pip("stale"),
       h("div", {},
         h("p", { class: "text", id: `d-${m.id}` }, richText(m.text)),
-        h("p", { class: "why" }, m.reason ? pathNodes(`Went stale: ${m.reason}.`) : "Marked stale."),
+        h("p", { class: "why" }, m.reason ? pathNodes(`Went stale: ${plainReason(m.reason, m.files)}.`) : "Marked stale."),
         diff(m.files),
         fix,
         a.mender && !m.draft ? h("p", { class: "no-draft" }, m.draft_dismissed === "reverted"
@@ -1547,7 +1581,7 @@ function renderTeam() {
         d.drifted ? h("p", { class: "draft-warn" }, driftNote(d)) : null,
         h("p", { class: "draft-reason" }, "Approving changes the memory’s file; you commit it like any change.")));
     }
-    if (kind === "stale" && !broken) body.append(h("p", { class: "flag" }, m.moved ? `${m.changed.join(", ")}.` : `Possibly outdated for everyone: ${m.changed.join(", ").replaceAll("`", "")} since this was confirmed.`));
+    if (kind === "stale" && !broken) body.append(h("p", { class: "flag" }, m.moved ? `${m.changed.join(", ")}.` : `Possibly outdated for everyone: ${plainReason(m.changed.join(", "), m.files)} since this was confirmed.`));
     if (m.twin && kind !== "retired" && !m.conflicted) body.append(h("p", { class: "close" }, "Says nearly the same as, or disagrees with, ", h("span", { class: "mono" }, m.twin), ". Keep one: reword or retire the other."));
     if (m.close && kind !== "retired" && !m.conflicted) body.append(h("p", { class: "close" }, "Close to your own ", h("span", { class: "mono" }, m.close.id), `: “${m.close.text}”. If they say the same thing, retire yours; if they disagree, talk to your team.`));
     if (actions.childNodes.length) body.append(actions);
@@ -1718,7 +1752,7 @@ function renderDetail() {
       return h("li", {}, pip(kind),
         h("div", {},
           h("span", { class: "what" }, what), h("span", { class: "when" }, time(e.at)),
-          e.details ? h("p", { class: "details" }, pathNodes(plainDetails(e.details))) : null));
+          e.details ? h("p", { class: "details" }, pathNodes(e.details.endsWith(FILE_CHANGE) ? plainReason(e.details, d.files) : plainDetails(e.details))) : null));
     })));
 }
 
@@ -1919,7 +1953,7 @@ function renderShell() {
   const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   mark.setAttribute("width", "18"); mark.setAttribute("height", "18"); mark.setAttribute("viewBox", "0 0 16 16"); mark.setAttribute("aria-hidden", "true");
   mark.innerHTML = '<rect x="1" y="1" width="14" height="14" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".55"/><circle cx="8" cy="8" r="3" fill="#3BBF8E"/>';
-  const search = h("input", { id: "search", type: "search", placeholder: "Search by meaning, like “how do we run tests”",
+  const search = h("input", { id: "search", type: "search", placeholder: "Search by meaning, like “what did we decide about pricing”",
                               "aria-label": "Search this project's memories by meaning", autocomplete: "off", spellcheck: "false" });
   let timer;
   search.addEventListener("input", () => {

@@ -958,6 +958,82 @@ def part_words(path: str, name: str) -> str:
     return f"`{name}`"
 
 
+# ---------- links in plain words (Claude Desktop, hints.plain) ----------
+# describe and part_words above are the developer wording: what check_staleness stores as a stale reason and what a
+# terminal shows. In plain mode the same link reads as the dashboard shows it (ui.describe_link): section “Pricing”
+# in plan.docx, sheet “Q3” in budget.xlsx, page 3 in report.pdf, function “product” in a.py. Stored reasons are never
+# rewritten; plain_reason turns them into plain words when they're shown.
+PART_KINDS = {".docx": "section", ".xlsx": "sheet", ".pdf": "page"}  # the same as ui.DOCUMENT_PARTS
+MAX_KIND_FILE = 1_000_000  # as ui.MAX_PART_FILE: a bigger text file isn't read to tell a part's kind
+
+
+def kind_of_part(path: str, name: str, root: Optional[Path] = None) -> str:
+    """What part `name` of `path` is, as ui.describe_link says it: "section" (Word or Markdown), "sheet" (Excel),
+    "page" (a PDF's page-3), else for a text file "function", "class" or "setting" from the part's first line (read
+    from `root`), else "part". Best effort: anything that can't be read is "part"."""
+    kind = PART_KINDS.get(Path(path).suffix.lower()) or ("section" if is_markdown(path) else "")
+    if kind == "page":
+        from . import pdfpart
+        return kind if pdfpart.page_number(name) is not None else "part"
+    if kind or root is None:
+        return kind or "part"
+    try:
+        full = root / path
+        if not full.is_file() or full.stat().st_size > MAX_KIND_FILE or is_binary(full):
+            return "part"
+        found = section_text(full.read_bytes().decode("utf-8", errors="replace"), name)
+    except (OSError, ValueError):
+        # OSError: gone, unreadable, no permission, or not downloaded (server.NotDownloaded, Windows).
+        # ValueError: a path the system can't take (a NUL byte), or text that can't be decoded (UnicodeDecodeError).
+        # Documents (.docx, .xlsx, .pdf) are never opened here: their kind comes from the suffix. Anything else is a
+        # bug and is raised.
+        return "part"
+    return part_kind(found.split("\n", 1)[0]) if found else "part"
+
+
+def plain_part(path: str, name: str, root: Optional[Path] = None) -> str:
+    """A part in plain words: section “Pricing”, sheet “Q3”, page 3, function “product”, part “x”."""
+    kind = kind_of_part(path, name, root)
+    if kind == "page":
+        from . import pdfpart
+        return f"page {pdfpart.page_number(name)}"
+    return f"{kind} “{name}”"
+
+
+def plain_link(link: str, root: Path) -> str:
+    """A link (no hash) in plain words: "plan.docx", or section “Pricing” in plan.docx."""
+    path, name = split_link(root, link)
+    return f"{plain_part(path, name, root)} in {path}" if name else path
+
+
+def shown_link(link: str, root: Path) -> str:
+    """A link as a reply shows it: plain words in plain mode (hints.plain), else describe's."""
+    return plain_link(link, root) if hints.plain() else describe(link, root)
+
+
+# A part as describe and part_words write it, inside a stale reason: "`Pricing` in plan.docx changed",
+# "`product` is no longer in a.py". The file runs to the next word, comma, semicolon, colon, bracket or full stop.
+# The name runs from the first backtick to the first backtick followed by one of the verbs, so a heading with its own
+# backticks ("`Install `uv`` in README.md") keeps them, as the dashboard shows it.
+_DEV_PART = re.compile(r"`([^\n]+?)` (in|is no longer in|wasn't in the saved version of) (.+?)"
+                       r"(?= changed\b| since\b| moved\b| was\b|, |; |: |\)|\.(?:\s|$)|$)", re.M)
+# A hash some older versions kept in a reason (as the dashboard's plainDetails strips it): "@<hex>", "@c1-<hex>",
+# "@missing", "@changing"
+_OLD_HASH = re.compile(r"@(?:c\d+-)?[0-9a-f]{7,40}\b|@missing\b|@changing\b")
+
+
+def plain_reason(text: str, root: Optional[Path] = None) -> str:
+    """A reason (or any text describe wrote) with old hashes left out and each "`name` in path" (also "is no longer
+    in", and Mender's "wasn't in the saved version of") in plain words. Nothing else changes."""
+    text = _OLD_HASH.sub("", text)
+    return _DEV_PART.sub(lambda m: f"{plain_part(m.group(3), m.group(1), root)} {m.group(2)} {m.group(3)}", text)
+
+
+def shown_reason(text: str, root: Optional[Path] = None) -> str:
+    """A stored reason as a reply shows it: plain words in plain mode, else as stored."""
+    return plain_reason(text, root) if hints.plain() else text
+
+
 def changed(mem: Memory, root: Path) -> List[str]:
     """What happened to the files this memory depends on since it was last confirmed: ["a.py changed", ...].
     Files listed without a fingerprint (typed by hand) aren't tracked until the memory is confirmed."""
@@ -1033,7 +1109,11 @@ def _relink(root: Path, mem: Memory) -> None:
             if _now(root, link) == "missing":
                 link = moved_to(root, link, _saved) or link
             links.append(link)
-    gone = [describe(link, root) for link in links if _now(root, link) == "missing"]
+    gone = [shown_link(link, root) for link in links if _now(root, link) == "missing"]
+    if gone and hints.plain():
+        raise TeamError(f"{mem.name} depends on {', '.join(gone)}, which no longer exists. Take that file out of the "
+                        f"files listed at the top of {mem.path.relative_to(root).as_posix()} (or point it at the right "
+                        f"file), then confirm again; or retire the memory.")
     if gone:
         raise TeamError(f"{mem.name} depends on {', '.join(gone)}, which no longer exists. Take that line out of "
                         f"`files:` in {mem.path.relative_to(root).as_posix()} (or point it at the right file), "
@@ -1250,7 +1330,9 @@ def search(root: Path, vector: List[float], limit: int = 5, floor: float = 0.0) 
 def line(mem: Memory, root: Path, score: Optional[float] = None) -> str:
     """A team memory as recall shows it, saying so if the files it depends on changed."""
     what = changed(mem, root)
-    note = f" (possibly outdated: {', '.join(what)} since this was confirmed; check the code before relying on it)" \
+    if what and hints.plain():
+        what = [plain_reason(w, root) for w in what]
+    note = f" (possibly outdated: {', '.join(what)} since this was confirmed; check the files before relying on it)" \
         if what else ""
     sim = f" (similarity {score:.2f})" if score is not None else ""
     return f"[{mem.id}]{sim} {mem.one_line}{note}"
