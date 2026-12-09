@@ -131,6 +131,8 @@ def _bar(done: int, total: int) -> None:
 
 def download(progress: Callable[[int, int], None] = _bar, attempts: int = 3) -> Path:
     """Downloads and unpacks Java into ~/.mnemolith/java. Returns the path to its java program."""
+    from . import engine
+    engine.check_scratch_home(JAVA_DIR)  # a scratch run never downloads into the real home
     config.HOME.mkdir(parents=True, exist_ok=True)
     last_error = None
     for attempt in range(1, attempts + 1):

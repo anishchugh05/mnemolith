@@ -471,6 +471,14 @@ SAMPLES = {
     "team_fix_becomes": (),
     "team_needs_git": (),
     "team_unchecked": (),
+    # added for the Claude Desktop b2 fixes (tests/test_desktop_b2.py): answers that must not read as "no memories"
+    "still_starting": (),
+    "folder_unreadable": ("/work/notes", "the folder “notes” in your home folder"),
+    "old_desktop_connection": ("the folder “notes” in your home folder",),
+    "no_memories_yet": ("shop",),
+    "none_match": ("shop", 5),
+    "old_connection_also": (),
+    "no_current_memories": ("shop", 2),
 }
 
 C = config.CONTACT_URL
@@ -557,6 +565,27 @@ TERMINAL = {
     "team_unchecked": "Mnemolith couldn't check whether this repo's team memory can be used on this computer, so "
                       "team memory is off for now. Personal memories work as usual. Tell the user once, briefly. "
                       f"Mnemolith checks again on the next request; if it keeps happening, tell us at {C}",
+    "still_starting": "Mnemolith is still starting (starting its engine and loading the search model; the first "
+                      "start downloads the model, about 90 MB), so nothing was looked up yet. That doesn't mean there "
+                      "are no memories. Try again in a moment.",
+    "folder_unreadable": "Mnemolith can't open the folder MNEMOLITH_REPO names (/work/notes): it isn't there or "
+                         "can't be read. Nothing was looked up. That doesn't mean there are no memories. Fix "
+                         "MNEMOLITH_REPO in this tool's MCP settings, or give this tool access to the folder.",
+    "old_desktop_connection": "This is an older, separate Mnemolith connection in Claude Desktop, not the one that "
+                              "holds this folder's memories. Nothing was looked up here. That doesn't mean there are "
+                              "no memories. Claude Desktop now uses the Mnemolith extension for the folder “notes” in "
+                              "your home folder: use the extension's tools (from “Mnemolith: memory for your project "
+                              "folder”) instead of this connection's. Tell the user, once, how to remove this older "
+                              "connection: in `mnemolith ui`, Settings → AI tools → Claude Desktop → Remove the "
+                              "older connection (or remove the \"mnemolith\" entry from claude_desktop_config.json), "
+                              "then quit and reopen Claude Desktop.",
+    "old_connection_also": "Claude Desktop also has an older, separate Mnemolith connection (the \"mnemolith\" entry "
+                           "in claude_desktop_config.json), so Claude may see two memory stores. Remove it in "
+                           "`mnemolith ui`: Settings → AI tools → Claude Desktop → Remove the older connection.",
+    "no_memories_yet": "No current memories match this: project shop has no memories yet.",
+    "none_match": "None of this project's 5 memories match this.",
+    "no_current_memories": "No current memories match this: project shop has no current memories, only 2 older "
+                           "memories that were retired, replaced or marked possibly outdated.",
 }
 
 
@@ -581,7 +610,7 @@ def desktop(request, monkeypatch):
 def hint_functions():
     return {name: fn for name, fn in vars(hints).items()
             if inspect.isfunction(fn) and fn.__module__ == hints.__name__ and not name.startswith("_")
-            and name not in ("plain", "app", "open_dashboard")}
+            and name not in ("plain", "desktop", "app", "open_dashboard")}
 
 
 # Words that send someone to a terminal or to git commands. Plain words must not use them: inside Claude Desktop

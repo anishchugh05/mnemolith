@@ -47,6 +47,8 @@ def set_enabled(on: bool) -> None:
             settings = {}
     except (OSError, ValueError):
         settings = {}
+    from . import engine
+    engine.check_scratch_home(SETTINGS_FILE)  # a scratch run never writes the real settings
     settings["mender"] = bool(on)
     SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = SETTINGS_FILE.with_suffix(".tmp")

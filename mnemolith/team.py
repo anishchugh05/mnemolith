@@ -1176,6 +1176,8 @@ def _settings() -> dict:
 
 
 def _save_settings(settings: dict) -> None:
+    from . import engine
+    engine.check_scratch_home(config.SETTINGS_FILE)  # a scratch run never writes the real settings
     config.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = config.SETTINGS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
@@ -1216,7 +1218,9 @@ MERGE_NOTE = "# Mnemolith: when two branches both add team memories, keep both l
 def ensure_merge_rule(root: Path) -> bool:
     """Makes sure the repo's .gitattributes tells git to merge mnemolith.md by keeping both sides' lines. Without
     it, two people who each share a memory on their own branch get a merge conflict in that one file every time.
-    Returns whether the file changed."""
+    Returns whether the file changed. Never in Claude Desktop."""
+    if hints.desktop():
+        return False
     path = root / ATTRIBUTES
     try:
         server.must_be_here(path)  # kept online only (Windows): neither read nor written, the rule isn't added
@@ -1297,6 +1301,8 @@ def _embeddings(texts: List[str]) -> List[List[float]]:
             _vectors[_text_key(text)] = [round(float(x), 5) for x in vec]
         while len(_vectors) > MAX_CACHED:
             _vectors.pop(next(iter(_vectors)))  # oldest first
+        from . import engine
+        engine.check_scratch_home(_cache_file())  # a scratch run never writes the real cache (not an OSError: not swallowed)
         try:
             _cache_file().parent.mkdir(parents=True, exist_ok=True)
             tmp = _cache_file().with_suffix(".tmp")
@@ -1334,7 +1340,7 @@ def line(mem: Memory, root: Path, score: Optional[float] = None) -> str:
         what = [plain_reason(w, root) for w in what]
     note = f" (possibly outdated: {', '.join(what)} since this was confirmed; check the files before relying on it)" \
         if what else ""
-    sim = f" (similarity {score:.2f})" if score is not None else ""
+    sim = f" (similarity {score:.2f})" if score is not None and not hints.plain() else ""
     return f"[{mem.id}]{sim} {mem.one_line}{note}"
 
 
@@ -1731,8 +1737,9 @@ def index_outdated(root: Path) -> bool:
 
 
 def write_index(root: Path) -> bool:
-    """Rebuilds mnemolith.md. Returns whether it changed."""
-    if not index_outdated(root):
+    """Rebuilds mnemolith.md. Returns whether it changed. Claude Desktop never creates it (it writes no pointer or
+    index files into the person's folder) but keeps one that's already there up to date."""
+    if (hints.desktop() and not (root / INDEX).exists()) or not index_outdated(root):
         return False
     if any(conflicted(m) for m in load(root)):
         return False
@@ -2048,7 +2055,9 @@ def restore_cursor_config() -> bool:
     """Puts Cursor's config back if a drafting run was killed before it could (the terminal closed, the computer
     slept and the run was ended). Does nothing while that run is still going. True if it restored something."""
     import base64
+    from . import engine
     backup = config.HOME / CURSOR_BACKUP
+    engine.check_scratch_home(backup)  # a scratch run never reads, rewrites or deletes the real home's files
     try:
         saved = json.loads(backup.read_text(encoding="utf-8"))
         path, pid = Path(saved["path"]), int(saved["pid"])
@@ -2086,6 +2095,8 @@ class CursorServer:
     def __enter__(self):
         import base64
         import signal
+        from . import engine
+        engine.check_scratch_home(config.HOME / CURSOR_BACKUP)  # a scratch run never writes the real home
         restore_cursor_config()  # a run killed earlier left its copy: put that back first
         self.before = self.path.read_bytes() if self.path.exists() else None
         try:
@@ -2174,8 +2185,11 @@ def pointer_files_not_downloaded(root: Path) -> List[Path]:
 
 def add_pointer(root: Path) -> List[Path]:
     """Adds one line to CLAUDE.md / AGENTS.md telling AI tools without Mnemolith to read mnemolith.md. No AI tool
-    reads that file by itself; they do read these."""
+    reads that file by itself; they do read these. Never in Claude Desktop, which doesn't write notes files into
+    the person's folder."""
     done = []
+    if hints.desktop():
+        return done
     for path in pointer_files(root):
         try:
             server.must_be_here(path)  # went online only since it was listed: left alone
@@ -2371,7 +2385,7 @@ jobs:
 
 def write_workflow(root: Path) -> bool:
     path = root / WORKFLOW
-    if path.exists():
+    if hints.desktop() or path.exists():
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(WORKFLOW_TEXT, encoding="utf-8")

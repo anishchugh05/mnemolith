@@ -27,7 +27,8 @@
       "env": {
         "MNEMOLITH_REPO": "${user_config.folder}",
         "MNEMOLITH_SOURCE": "claude-desktop",
-        "MNEMOLITH_NO_TERMINAL": "1"
+        "MNEMOLITH_NO_TERMINAL": "1",
+        "MNEMOLITH_EXTENSION": "1"
       }
     }
   },
@@ -39,7 +40,6 @@
     { "name": "replace_memory", "description": "Replace an older memory with a newer one." },
     { "name": "check_stale", "description": "Check for memories whose files changed since they were saved." },
     { "name": "confirm_memory", "description": "Mark a memory as still true after its files changed." },
-    { "name": "sync_to_files", "description": "Write the folder's memories into its AGENTS.md or CLAUDE.md file." },
     { "name": "list_conflicts", "description": "List memories that look like duplicates or contradict each other." },
     { "name": "resolve_conflict", "description": "Settle a duplicate or a contradiction between two memories." },
     { "name": "open_dashboard", "description": "Open your Mnemolith dashboard in the browser, to see and fix your memories." }
@@ -52,8 +52,8 @@
   "user_config": {
     "folder": {
       "type": "directory",
-      "title": "Folder to remember",
-      "description": "The folder Mnemolith keeps memories for, usually the one you work in. Memories can be linked to the files in it.",
+      "title": "Your work folder",
+      "description": "The folder Claude keeps memories for, usually the one you work in. Each memory can be linked to files in it.",
       "required": true
     }
   }

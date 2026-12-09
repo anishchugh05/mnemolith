@@ -141,19 +141,20 @@ def home_folder(tmp_path, monkeypatch):
 def test_recall_names_the_project_and_folder_for_a_terminal(quiet_recall, home_folder, terminal):
     assert server.repo_root() == home_folder and server.project_name() == "checkout-service"
     assert server.recall("anything") == f"Project checkout-service (folder ~{os.sep}{CODE})\n" \
-                                         "No current memories match this."
+                                         "No current memories match this: project checkout-service has no " \
+                                         "memories yet."
 
 
 def test_recall_names_the_project_and_folder_in_plain_words_in_claude_desktop(quiet_recall, home_folder, desktop,
                                                                              monkeypatch):
     reply = server.recall("anything")
     assert reply == (f"Project “checkout-service”, from the folder “{CODE}” in your home folder.\n"
-                     "No current memories match this.")
+                     "No current memories match this: the project “checkout-service” has no memories yet.")
     monkeypatch.setattr(server, "run", lambda *a: [("m1", "0.91", "Deploys go out on Fridays.")]
                         if a[0] == "MEM.SEARCH" else [])
     assert server.recall("deploys").split("\n") == [
         f"Project “checkout-service”, from the folder “{CODE}” in your home folder.",
-        "[m1] (similarity 0.91) Deploys go out on Fridays."]
+        "[m1] Deploys go out on Fridays."]  # no similarity number in plain words
 
 
 def test_the_folder_is_named_as_it_is_outside_the_home_folder(tmp_path, monkeypatch, terminal):

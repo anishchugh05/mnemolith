@@ -19,6 +19,12 @@ def plain() -> bool:
     return config.SOURCE == "claude-desktop" or config.no_terminal()
 
 
+def desktop() -> bool:
+    """Whether this is Claude Desktop (its extension, or its old config entry): where Mnemolith writes no notes,
+    pointer or index files into the person's folder. Separate from plain(), which only picks the words."""
+    return config.SOURCE == "claude-desktop" or config.from_extension()
+
+
 def app() -> str:
     """The app the person uses Mnemolith in, for "quit and reopen ..."."""
     return "Claude Desktop" if config.SOURCE == "claude-desktop" else "the app you use Mnemolith in"
@@ -39,6 +45,90 @@ def store_down(error) -> str:
                 f"keeps happening, tell us at {config.CONTACT_URL}")
     return (f"Mnemolith hit a problem: {error}\nRun `mnemolith doctor` in a terminal for help, "
             f"or tell us at {config.CONTACT_URL}")
+
+
+# ---------- answers that must never read as "there are no memories" ----------
+# recall's empty answer is only given once the project's memories were really read (server._nothing_found). When
+# they couldn't be, these say why, and that it says nothing about which memories exist.
+NOT_NONE = "That doesn't mean there are no memories."
+EXTENSION_NAME = "Mnemolith: memory for your project folder"  # display_name in desktop-extension/manifest.json
+
+
+def still_starting(saving: bool = False) -> str:
+    """A tool called while warm_up is still starting the engine and loading the search model (server._starting),
+    or when the project's memories couldn't be counted."""
+    what = ("(the first start can download what it needs)" if plain() else
+            "(starting its engine and loading the search model; the first start downloads the model, about 90 MB)")
+    if saving:
+        return f"Not saved yet: Mnemolith is still starting {what}. Nothing was stored. Try again in a moment."
+    return f"Mnemolith is still starting {what}, so nothing was looked up yet. {NOT_NONE} Try again in a moment."
+
+
+def folder_unreadable(path: str, shown: str, saving: bool = False) -> str:
+    """MNEMOLITH_REPO names a folder that isn't there or can't be read (server._folder_problem). Answering from
+    another folder's project instead would look like "no memories"."""
+    done = "Not saved: nothing was stored." if saving else f"Nothing was looked up. {NOT_NONE}"
+    if plain():
+        return (f"Mnemolith can't open the folder it keeps memories for ({shown}). {done} If the folder was moved or "
+                f"renamed, choose it again in the settings of {app()}. On a Mac, {app()} may also need "
+                f"permission to open it: System Settings → Privacy & Security → Files and Folders.")
+    return (f"Mnemolith can't open the folder MNEMOLITH_REPO names ({path}): it isn't there or can't be read. {done} "
+            f"Fix MNEMOLITH_REPO in this tool's MCP settings, or give this tool access to the folder.")
+
+
+def old_desktop_connection(shown: str, saving: bool = False) -> str:
+    """A Claude Desktop server from claude_desktop_config.json (not the extension) while the Mnemolith extension is
+    installed: Claude sees two memory stores, and this one isn't the folder's (server._old_desktop_entry)."""
+    done = "Nothing was saved here." if saving else f"Nothing was looked up here. {NOT_NONE}"
+    start = (f"This is an older, separate Mnemolith connection in Claude Desktop, not the one that holds this "
+             f"folder's memories. {done} Claude Desktop now uses the Mnemolith extension for {shown}: use the "
+             f"extension's tools (from “{EXTENSION_NAME}”) instead of this connection's. Tell the user, once, how "
+             f"to remove this older connection: ")
+    if plain():
+        return (start + "they open the Mnemolith dashboard (you can open it for them), go to Settings, then AI tools, "
+                        "Claude Desktop, and choose Remove the older connection, then quit and reopen Claude "
+                        "Desktop.")
+    return (start + "in `mnemolith ui`, Settings → AI tools → Claude Desktop → Remove the older connection (or remove "
+                    "the \"mnemolith\" entry from claude_desktop_config.json), then quit and reopen Claude Desktop.")
+
+
+def old_connection_also() -> str:
+    """Said by the extension's own server, once a session, when claude_desktop_config.json still has the old
+    Mnemolith entry (server._old_entry_note)."""
+    if plain():
+        return ("Claude Desktop also has an older, separate Mnemolith connection, so Claude may see two memory "
+                "stores. Remove it in the dashboard: Settings → AI tools → Claude Desktop → Remove the older "
+                "connection.")
+    return ("Claude Desktop also has an older, separate Mnemolith connection (the \"mnemolith\" entry in "
+            "claude_desktop_config.json), so Claude may see two memory stores. Remove it in `mnemolith ui`: "
+            "Settings → AI tools → Claude Desktop → Remove the older connection.")
+
+
+def no_current_memories(project: str, older: int) -> str:
+    """recall found nothing; the project has no current memories, only `older` that aren't current any more: retired,
+    replaced, or marked possibly outdated (every status MEM.LIST STATUS any counts besides active), so not "no
+    memories yet": there were some."""
+    were = "one older memory that was" if older == 1 else f"{older} older memories that were"
+    what = "retired, replaced or marked possibly outdated"
+    if plain():
+        return f"No current memories match this: the project “{project}” has no current memories, only {were} {what}."
+    return f"No current memories match this: project {project} has no current memories, only {were} {what}."
+
+
+def no_memories_yet(project: str) -> str:
+    """recall found nothing, and MEM.LIST confirmed the project has no current memories."""
+    if plain():
+        return f"No current memories match this: the project “{project}” has no memories yet."
+    return f"No current memories match this: project {project} has no memories yet."
+
+
+def none_match(project: str, n: int) -> str:
+    """recall found nothing, though the project has n current memories."""
+    if plain():
+        return (f"The one memory in the project “{project}” doesn't match this." if n == 1 else
+                f"None of the {n} memories in the project “{project}” match this.")
+    return "This project's one memory doesn't match this." if n == 1 else \
+        f"None of this project's {n} memories match this."
 
 
 def java_missing(min_java: int, how: str) -> str:
@@ -326,9 +416,9 @@ def team_confirmed(memory_id: str, path: str) -> str:
     return start + "a change in the repo for them to commit."
 
 
-def team_shared(memory_id: str, path: str, note: str) -> str:
-    """share_with_team, once the memory is written into the repo."""
-    start = f"Shared as {memory_id}: {path} (mnemolith.md was updated too). They're "
+def team_shared(memory_id: str, path: str, note: str, index: bool = True) -> str:
+    """share_with_team, once the memory is written into the repo. `index`: whether mnemolith.md was updated too."""
+    start = f"Shared as {memory_id}: {path}" + (" (mnemolith.md was updated too)" if index else "") + ". They're "
     if plain():
         return (start + f"changes to files in the repo for the user to review, {IN_GIT}; don't save them in git "
                 "yourself." + (f" {note}" if note else ""))

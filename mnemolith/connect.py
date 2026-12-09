@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 NAME = "mnemolith"
 OLD_NAMES = ("aether-cache", "memstore")  # what the server was called before; replaced on connect
@@ -269,11 +269,100 @@ def _desktop_env() -> dict:
         return {}
 
 
+EXTENSION_SUFFIX = ".mnemolith"  # Desktop's id for our extension: "local.mcpb.<author>.mnemolith" when installed
+# from a .mcpb file (a directory listing would use another prefix, so only the end is matched)
+
+
+def claude_desktop_extension() -> Optional[dict]:
+    """Whether Claude Desktop has the Mnemolith extension installed, read from Desktop's own files next to
+    claude_desktop_config.json (its "userData" folder): extensions-installations.json lists installed extensions
+    under "extensions" by id, and "Claude Extensions Settings/<id>.json" holds "isEnabled" and "userConfig"
+    (our "folder"). These files are Desktop's, undocumented, read on macOS (Claude Desktop, 2026-12-09); the
+    Windows location (%APPDATA%\\Claude, from claude_desktop_config) is unverified.
+
+    None: no sign of the extension (no list, or it doesn't hold ours). Otherwise {"installed", "enabled",
+    "folder", "id"}: installed True when listed; enabled True/False from "isEnabled" (False with no settings file:
+    Desktop doesn't start an extension that was never set up), None when the settings file can't be read.
+    When the list itself can't be read (unreadable, not JSON, an odd shape), installed is None: unknown. Callers
+    treat unknown as "maybe installed" where a second connection is at stake (connect refuses, the dashboard
+    offers no Connect) and as "not installed" where answering matters more (the old entry's tools still work).
+    Never raises."""
+    try:
+        user_data = claude_desktop_config().parent
+        listing = user_data / "extensions-installations.json"
+        try:
+            text = listing.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError):
+            return {"installed": None, "enabled": None, "folder": "", "id": ""}
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("extensions", {}), dict):
+            return {"installed": None, "enabled": None, "folder": "", "id": ""}
+        ours = sorted(k for k in data.get("extensions", {}) if isinstance(k, str) and k.endswith(EXTENSION_SUFFIX))
+        if not ours:
+            return None
+        # Every installation of ours counts (say, one from a .mcpb file and one from a directory): an enabled one
+        # wins, then one whose state can't be read, and only when all are turned off is the extension "off".
+        rank = {True: 0, None: 1, False: 2}
+        return min((_installation(user_data, ext_id) for ext_id in ours), key=lambda f: rank[f["enabled"]])
+    except Exception:
+        return {"installed": None, "enabled": None, "folder": "", "id": ""}
+
+
+def _installation(user_data: Path, ext_id: str) -> dict:
+    """One installed extension's state, from "Claude Extensions Settings/<id>.json" (see claude_desktop_extension)."""
+    found = {"installed": True, "enabled": None, "folder": "", "id": ext_id}
+    settings = user_data / "Claude Extensions Settings" / f"{ext_id}.json"
+    try:
+        values = json.loads(settings.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        found["enabled"] = False
+        return found
+    except (OSError, ValueError):
+        return found
+    if isinstance(values, dict):
+        if isinstance(values.get("isEnabled"), bool):
+            found["enabled"] = values["isEnabled"]
+        user_config = values.get("userConfig")
+        if isinstance(user_config, dict) and isinstance(user_config.get("folder"), str):
+            found["folder"] = user_config["folder"]
+    return found
+
+
+def desktop_extension_refusal(ext: Optional[dict] = None) -> str:
+    """Why Mnemolith won't add its own Claude Desktop entry: the extension is installed (or can't be ruled out),
+    and two entries make Claude see two memory stores. "" when there's no sign of the extension."""
+    ext = claude_desktop_extension() if ext is None else ext
+    if not ext:
+        return ""
+    two = "A second connection would make Claude see two separate memory stores."
+    if ext["installed"] is None:
+        return (f"Claude Desktop: not connected here. Mnemolith couldn't read Claude Desktop's list of extensions "
+                f"({claude_desktop_config().parent / 'extensions-installations.json'}) to check whether the "
+                f"Mnemolith extension is installed. {two} Check Claude Desktop's settings, under Extensions.")
+    if ext["enabled"] is False:
+        return ("Claude Desktop: not connected here, because the Mnemolith extension is installed in Claude Desktop "
+                f"(turned off). {two} Turn the extension on in Claude Desktop's settings, under Extensions, or "
+                "remove it there first if you want this kind of connection instead.")
+    where = f" for the folder {ext['folder']}" if ext["folder"] else ""
+    return (f"Claude Desktop: not connected here, because Claude Desktop already uses the Mnemolith extension{where}. "
+            f"{two} To use a different folder, change it in the extension's settings in Claude Desktop.")
+
+
 def connect_claude_desktop(folder: str = "") -> Tuple[bool, str]:
     """Connects Claude Desktop. With `folder`, its memories belong to that folder's project: the folder is added
     to Mnemolith like `mnemolith add` (which refuses a different folder with the same name) and becomes the root
     its links are relative to. Without one, a reconnect keeps the folder and project the entry already has; only
-    a new entry gets the default (the home folder, project "claude-desktop")."""
+    a new entry gets the default (the home folder, project "claude-desktop").
+    Refused while the Mnemolith extension is installed in Claude Desktop (desktop_extension_refusal): that covers
+    the dashboard, `mnemolith connect claude-desktop` and setup."""
+    refusal = desktop_extension_refusal()
+    if refusal:
+        return False, refusal
     path = claude_desktop_config()
     if not folder:
         old = _desktop_env()

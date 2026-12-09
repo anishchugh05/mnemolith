@@ -53,6 +53,12 @@ def no_terminal() -> bool:
     return _env("MNEMOLITH_NO_TERMINAL").strip().lower() in ("1", "on", "true", "yes")
 
 
+def from_extension() -> bool:
+    """Whether this server was started by Claude Desktop's Mnemolith extension (its manifest sets
+    MNEMOLITH_EXTENSION=1). A claude-desktop server without it is an entry in claude_desktop_config.json."""
+    return _env("MNEMOLITH_EXTENSION").strip().lower() in ("1", "on", "true", "yes")
+
+
 def project_override() -> str:
     return _env("MNEMOLITH_PROJECT", "MEMORY_PROJECT")
 

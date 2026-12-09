@@ -86,8 +86,8 @@ def cmd_setup(args) -> int:
     failed = []
     for tool in tools:
         done, message = _connect_tool(tool, args)
-        _say(OK if done else FAIL, message)
-        if not done:
+        _say(_mark(done), message)
+        if done is False:
             failed.append(tool)
     if failed:
         print(f"\nAlmost done: fix the {', '.join(failed)} problem above, then run "
@@ -247,6 +247,9 @@ def cmd_status(args) -> int:
         print(f"Team memory: {n} shared {'memory' if n == 1 else 'memories'}" + (
             "" if team.joined(top) else ", not in use here (run `mnemolith team init` to use them)"))
     connected = [t for t in connect.TOOLS if connect.CHECKS[t]()]
+    ext = connect.claude_desktop_extension() if "claude-desktop" in connect.TOOLS else None
+    if ext and ext["installed"] and "claude-desktop" not in connected:  # Desktop reaches Mnemolith through the extension
+        connected.append("claude-desktop (the Mnemolith extension)")
     print("Connected tools: " + (", ".join(connected) if connected else "none (run `mnemolith connect`)"))
     if config.mender_enabled():
         waiting = 0
@@ -286,9 +289,18 @@ def _desktop_folder(args) -> str:
 
 
 def _connect_tool(tool: str, args):
+    """(done, message). done is None when Claude Desktop is left as it is because the Mnemolith extension is
+    installed there: not a failure to fix, and nothing to ask about (so no folder question first)."""
     if tool == "claude-desktop":
+        refusal = connect.desktop_extension_refusal()
+        if refusal:
+            return None, refusal
         return connect.CONNECTORS[tool](_desktop_folder(args))
     return connect.CONNECTORS[tool]()
+
+
+def _mark(done) -> str:
+    return OK if done else WARN if done is None else FAIL
 
 
 def cmd_connect(args) -> int:
@@ -303,8 +315,8 @@ def cmd_connect(args) -> int:
     failed = False
     for tool in tools:
         done, message = _connect_tool(tool, args)
-        _say(OK if done else FAIL, message)
-        failed |= not done
+        _say(_mark(done), message)
+        failed |= done is False
     return 1 if failed else 0
 
 
@@ -341,7 +353,20 @@ def cmd_doctor(args) -> int:
         _say(OK, f"Embedding model downloaded ({config.MODELS_DIR})")
     else:
         _say(WARN, "Embedding model not downloaded yet; it downloads on first use (about 90 MB).")
+    ext = connect.claude_desktop_extension()
+    if ext and ext["installed"]:
+        _say(OK if ext["enabled"] is not False else WARN,
+             "Claude Desktop uses the Mnemolith extension" + (f" (its folder: {ext['folder']})" if ext["folder"] else "")
+             + ("" if ext["enabled"] is not False else ", but it's turned off in Claude Desktop's settings"))
+    elif ext:
+        _say(WARN, "Couldn't read Claude Desktop's list of extensions, so whether it uses the Mnemolith extension "
+                   "is unknown.")
     for tool in connect.TOOLS:
+        if tool == "claude-desktop" and ext:
+            if connect.CHECKS[tool]():
+                _say(WARN, "Claude Desktop also has an older Mnemolith entry in claude_desktop_config.json, so Claude "
+                           "sees two memory stores. Remove it in `mnemolith ui` (Settings → AI tools).")
+            continue
         if connect.CHECKS[tool]():
             folder = connect.claude_desktop_folder() if tool == "claude-desktop" else ""
             _say(OK, f"Connected to {tool}" + (f" (its folder: {folder})" if folder else ""))
