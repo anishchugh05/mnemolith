@@ -8,6 +8,7 @@ Settings are environment variables; see config.py.
 import hashlib
 import os
 import re
+import subprocess
 import threading
 import time
 import uuid
@@ -17,7 +18,7 @@ from typing import List, Optional
 
 import redis
 
-from . import __version__, config, engine, gitutil, hints, legacy
+from . import __version__, config, engine, gitutil, hints, legacy, lineends
 
 try:
     from mcp.server.mcpserver import MCPServer  # mcp 2.x
@@ -399,22 +400,93 @@ class ReadLimit:
         return self.stop()
 
 
+# On Windows, git usually stores a text file with LF while the working copy has CRLF (core.autocrlf, Git for
+# Windows' default, or .gitattributes), so the hash of the raw bytes isn't the blob git has, and Mender can't find
+# the saved version. There blob_hash hashes what git would store (lineends). On Mac and Linux it stays the hash of
+# the raw bytes, exactly as before, so no hash saved there ever changes.
+AS_GIT_STORES = os.name == "nt"
+BLOB = re.compile(r"[0-9a-f]{40}")
+
+
 def blob_hash(path: Path, stop=None) -> str:
     """The same hash `git hash-object` gives for a file's contents, computed directly, so it works without git.
+    On Mac and Linux, and in a plain folder, that's the hash of the raw bytes (raw_blob_hash); on Windows in a git
+    repo, of the bytes git would store, with CRLF read as LF where git would convert them (lineends.rule).
     `stop`, if given, is asked between chunks; when it says so, OutOfTime is raised (a moved-file search's
     deadline). A file that changes while it's read is read again, at most HASH_ATTEMPTS reads in all, and then
     raises FileChanging. If `stop` is a ReadLimit, every read is checked against its byte budget first."""
+    if not AS_GIT_STORES:
+        return raw_blob_hash(path, stop)
+    how = lineends.rule(path)
+    if how in (lineends.RAW, lineends.UNKNOWN):  # UNKNOWN: git's settings couldn't be read; see _same_raw_bytes
+        return raw_blob_hash(path, stop)
+    return stat_cached("blob-" + how, path, lambda: _blob_hash_settled(path, stop, how))
+
+
+def lf_blob_hash(path: Path, stop=None) -> str:
+    """The blob git stores for this file if it converts its line endings (as for the `text` attribute): every CRLF
+    read as LF. Windows only; see _same_raw_bytes."""
+    return stat_cached("blob-" + lineends.TEXT, path, lambda: _blob_hash_settled(path, stop, lineends.TEXT))
+
+
+def raw_blob_hash(path: Path, stop=None) -> str:
+    """`git hash-object --no-filters`: the hash of the file's bytes as they are. What blob_hash always gives on Mac
+    and Linux, and what it gave on Windows before it hashed what git stores (see _same_raw_bytes)."""
     return stat_cached("blob", path, lambda: _blob_hash_settled(path, stop))
 
 
-def _blob_hash_settled(path: Path, stop=None) -> str:
+def _blob_hash_settled(path: Path, stop=None, how: str = "") -> str:
     # Each read is a chunked, stop-checked _blob_hash_now. Never a whole-file read: a file being written could be
     # any size by then, and reading it whole would skip both the search's deadline and its byte budget.
     for _ in range(HASH_ATTEMPTS):
-        digest = _blob_hash_now(path, stop)
+        digest = _git_blob_now(path, stop, how) if how else _blob_hash_now(path, stop)
         if digest:
             return digest
     raise FileChanging(f"{path} kept changing while it was hashed")
+
+
+def _git_blob_now(path: Path, stop, how: str) -> str:
+    """_blob_hash_now for a file git may convert (lineends.TEXT or AUTO): one read gathers git's text counts and
+    the raw hash; if git would convert the file, a second read hashes it with every CRLF as LF. "" if the file
+    changed during either read. A ReadLimit `stop` is charged the size for each read."""
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        if isinstance(stop, ReadLimit) and not stop.spend(size):
+            raise FileChanging(f"{path} changed size, and the search has no room to read it at its new size")
+        h, stats, read = hashlib.sha1(b"blob %d\0" % size), lineends.Stats(), 0
+        while read < size:
+            chunk = f.read(min(HASH_CHUNK, size - read))
+            if not chunk:
+                break
+            read += len(chunk)
+            h.update(chunk)
+            stats.add(chunk)
+            if stop is not None and stop():
+                raise OutOfTime()
+        if read != size or f.read(1):
+            return ""
+        if not stats.converts(how):
+            return h.hexdigest()
+        if isinstance(stop, ReadLimit) and not stop.spend(size):
+            raise FileChanging(f"{path} can't be read again: the search has no room left")
+        f.seek(0)
+        h, held, read, crlf = hashlib.sha1(b"blob %d\0" % (size - stats.crlf)), b"", 0, 0
+        while read < size:
+            chunk = f.read(min(HASH_CHUNK, size - read))
+            if not chunk:
+                break
+            read += len(chunk)
+            chunk = held + chunk
+            held = b"\r" if chunk.endswith(b"\r") else b""  # a CR at the end may be the start of a CRLF
+            chunk = chunk[:-1] if held else chunk
+            crlf += chunk.count(b"\r\n")
+            h.update(chunk.replace(b"\r\n", b"\n"))
+            if stop is not None and stop():
+                raise OutOfTime()
+        h.update(held)
+        if read != size or crlf != stats.crlf or f.read(1):
+            return ""
+    return h.hexdigest()
 
 
 def _blob_hash_now(path: Path, stop=None) -> str:
@@ -443,29 +515,40 @@ def _blob_hash_now(path: Path, stop=None) -> str:
 # Big files (documents) are hashed on every recall, which adds up (a 50 MB file takes ~20 ms as a blob hash and
 # ~100 ms as a team fingerprint), so their hashes are kept for the session, keyed on what stat says about them.
 # Like git's index, a file changed in the last few seconds isn't trusted to stat alone: it's hashed again.
-# Only on Linux and macOS, where ctime changes with every write. On Windows st_ctime is the creation time, so an
-# edit that kept the size and the mtime would go unseen; there nothing is cached and every hash is fresh.
+# The key needs a time that changes with every write, even one that keeps the size and puts the mtime back: ctime
+# on Linux and macOS. On Windows os.stat's st_ctime is the creation time (Python 3.12 deprecated it there, but it
+# still is), so there the key uses NTFS's ChangeTime, read from the file (ntfs_change_time). Where that can't be
+# read (FAT, some network shares, an error), the file isn't cached and every hash is fresh.
 CACHE_MIN_SIZE = 1_000_000
 CACHE_SETTLE_SECONDS = 3.0
 MAX_HASHES_CACHED = 1024
 _hashes = {}
 _hashes_lock = threading.Lock()
+NO_CTIME = os.name == "nt"  # st_ctime isn't a change time here: ntfs_change_time is used instead
 
 
 def stat_cached(kind: str, path: Path, compute, min_size: int = CACHE_MIN_SIZE) -> str:
-    """compute(), reused while the file's (size, mtime, ctime, inode) stay the same. Files under `min_size` or
-    just changed are always hashed afresh. On Linux and macOS any write changes ctime, so a result never differs
-    from compute()'s; on Windows nothing is cached (see above)."""
-    if os.name == "nt":
-        return compute()
+    """compute(), reused while the file's (size, mtime, change time, inode) stay the same. Files under `min_size`
+    or just changed are always hashed afresh, and so is a file on Windows whose change time can't be read. Any
+    write changes the change time, so a result never differs from compute()'s."""
+    must_be_here(path)  # a cloud file not on this computer: never opened, not even for its change time
     try:
         st = path.stat()
     except OSError:
         return compute()  # raises the same error compute would
-    if st.st_size < min_size or time.time() - max(st.st_mtime, st.st_ctime) < CACHE_SETTLE_SECONDS:
+    if st.st_size < min_size:
+        return compute()
+    if NO_CTIME:
+        changed_ns = ntfs_change_time(path)
+        if changed_ns is None:
+            return compute()
+        changed = changed_ns / 1e9
+    else:
+        changed, changed_ns = st.st_ctime, st.st_ctime_ns
+    if time.time() - max(st.st_mtime, changed) < CACHE_SETTLE_SECONDS:
         return compute()
     key = (kind, str(path.resolve()))
-    stamp = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    stamp = (st.st_size, st.st_mtime_ns, changed_ns, st.st_ino)
     with _hashes_lock:
         hit = _hashes.get(key)
     if hit and hit[0] == stamp:
@@ -479,12 +562,161 @@ def stat_cached(kind: str, path: Path, compute, min_size: int = CACHE_MIN_SIZE) 
     return value
 
 
+_FILETIME_EPOCH = 116444736000000000  # 1970-01-01 in FILETIME's 100 ns units since 1601
+_win32 = None
+
+
+def ntfs_change_time(path: Path) -> Optional[int]:
+    """Windows only: the file's ChangeTime (FILE_BASIC_INFO, from GetFileInformationByHandleEx), in ns since 1970,
+    or None if it can't be read or the file system keeps none (0). The file is opened for its attributes only,
+    sharing read, write and delete, so a program writing it isn't blocked."""
+    global _win32
+    try:
+        import ctypes
+        from ctypes import wintypes
+        if _win32 is None:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+            class BasicInfo(ctypes.Structure):
+                _fields_ = [("CreationTime", ctypes.c_int64), ("LastAccessTime", ctypes.c_int64),
+                            ("LastWriteTime", ctypes.c_int64), ("ChangeTime", ctypes.c_int64),
+                            ("FileAttributes", wintypes.DWORD)]
+            k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+            k32.CreateFileW.restype = wintypes.HANDLE
+            k32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                                         wintypes.DWORD]
+            k32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            _win32 = (k32, BasicInfo)
+        k32, BasicInfo = _win32
+        # FILE_READ_ATTRIBUTES; FILE_SHARE_READ | WRITE | DELETE; OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS
+        handle = k32.CreateFileW(str(path), 0x80, 0x7, None, 3, 0x02000000, None)
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            return None
+        try:
+            info = BasicInfo()
+            got = k32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info))  # FileBasicInfo
+            if not got:
+                return None
+        finally:
+            k32.CloseHandle(handle)
+    except (OSError, AttributeError, ValueError, TypeError):
+        return None
+    return (info.ChangeTime - _FILETIME_EPOCH) * 100 if info.ChangeTime > 0 else None
+
+
+# Cloud files on Windows (OneDrive and other sync engines): a file whose data isn't on this computer is never
+# opened for data, since reading it downloads it. Its saved hash is kept and it counts as unchanged (NOT_DOWNLOADED).
+# Microsoft, File Attribute Constants, https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants:
+# - FILE_ATTRIBUTE_OFFLINE 0x1000: "The data of a file is not available immediately."
+# - FILE_ATTRIBUTE_RECALL_ON_OPEN 0x40000: "This attribute only appears in directory enumeration classes ... the
+#   item is virtual. Opening the item will be more expensive than normal, e.g. it will cause at least some of it
+#   to be fetched from a remote store."
+# - FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x400000: "the file or directory is not fully present locally ... Reading
+#   the file ... will cause at least some of the file/directory content to be fetched from a remote store."
+# They're read from the folder's listing (FindFirstFileW), which is where RECALL_ON_OPEN appears and which never
+# opens the file. If Windows doesn't answer for a file that's there, whether it's downloaded is unknown, and it
+# isn't read either (UNSURE: fails closed). Mac and Linux: CLOUD_FILES is off, nothing here runs.
+CLOUD_FILES = os.name == "nt"
+NOT_HERE = 0x1000 | 0x40000 | 0x400000
+NOT_DOWNLOADED = "not downloaded"  # content_hashes and team._now: a cloud file not on this computer, never read
+ONLINE, UNSURE = "online", "unsure"  # cloud_state: kept online only; or couldn't tell (the lookup failed)
+_find = None
+
+
+class NotDownloaded(OSError):
+    """Raised instead of opening a cloud file that isn't on this computer (must_be_here). An OSError, so a search
+    for a moved file skips it like any file it can't read."""
+
+
+def file_attributes(path: Path) -> Optional[int]:
+    """Windows: the file's attributes as its folder lists them (FindFirstFileW on the path: the folder is read, the
+    file isn't opened). None if they can't be read."""
+    global _find
+    try:
+        import ctypes
+        from ctypes import wintypes
+        if _find is None:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+            class FindData(ctypes.Structure):  # WIN32_FIND_DATAW
+                _fields_ = [("dwFileAttributes", wintypes.DWORD), ("ftCreationTime", wintypes.FILETIME),
+                            ("ftLastAccessTime", wintypes.FILETIME), ("ftLastWriteTime", wintypes.FILETIME),
+                            ("nFileSizeHigh", wintypes.DWORD), ("nFileSizeLow", wintypes.DWORD),
+                            ("dwReserved0", wintypes.DWORD), ("dwReserved1", wintypes.DWORD),
+                            ("cFileName", wintypes.WCHAR * 260), ("cAlternateFileName", wintypes.WCHAR * 14)]
+            k32.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+            k32.FindFirstFileW.restype = wintypes.HANDLE
+            k32.FindClose.argtypes = [wintypes.HANDLE]
+            k32.FindClose.restype = wintypes.BOOL
+            _find = (k32, FindData)
+        k32, FindData = _find
+        data = FindData()
+        handle = k32.FindFirstFileW(str(path), ctypes.byref(data))
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            return None
+        k32.FindClose(handle)
+        return int(data.dwFileAttributes)
+    except (OSError, AttributeError, ValueError, TypeError):
+        return None
+
+
+def cloud_state(path: Path) -> str:
+    """"" for a file that may be read; ONLINE for a cloud file whose data isn't on this computer (see NOT_HERE);
+    UNSURE when Windows didn't give its attributes though it's there, so it's treated as not downloaded. A path
+    that isn't there is "", and the caller finds it missing as usual. Always "" on Mac and Linux."""
+    if not CLOUD_FILES:
+        return ""
+    found = file_attributes(Path(path))
+    if found is None:
+        return UNSURE if os.path.lexists(path) else ""
+    return ONLINE if found & NOT_HERE else ""
+
+
+def not_downloaded(path: Path) -> bool:
+    """Whether `path` mustn't be read: a cloud file whose data isn't on this computer, or one Windows couldn't say
+    (cloud_state). Windows only."""
+    return bool(cloud_state(path)) if CLOUD_FILES else False
+
+
+def must_be_here(path: Path) -> None:
+    """Called before a project file is opened for data: raises NotDownloaded for a cloud file that isn't on this
+    computer (or may not be: cloud_state). Nothing on Mac and Linux."""
+    if CLOUD_FILES and not_downloaded(path):
+        raise NotDownloaded(f"{path} isn't downloaded on this computer")
+
+
+def not_here_sentence(items) -> str:
+    """Why links to files that can't be read now aren't saved: items are (name shown, cloud_state). Ends with
+    "Nothing changed."."""
+    online = [name for name, state in items if state != UNSURE]
+    unsure = [name for name, state in items if state == UNSURE]
+    said = []
+    if online:
+        one = len(online) == 1
+        said.append(f"{' and '.join(online)} {'isn' if one else 'aren'}'t downloaded on this computer (kept online "
+                    f"only, in OneDrive or another cloud folder), and Mnemolith doesn't download files to read them. "
+                    f"Open {'it' if one else 'them'} once, or choose \"Always keep on this device\", then try again.")
+    if unsure:
+        said.append(f"Windows couldn't say whether {' and '.join(unsure)} {'is' if len(unsure) == 1 else 'are'} "
+                    f"downloaded on this computer, and Mnemolith never reads a file that may be kept online only. "
+                    f"Try again in a moment.")
+    return " ".join(said + ["Nothing changed."])
+
+
 CHANGING = "changing"  # content_hashes(changing=True): a file that kept changing while it was hashed (FileChanging)
 
 
 class FileBusy(ValueError):
     """Raised by link_files when a linked file kept changing while it was hashed: nothing may be saved with a hash
     that isn't the file's. The message says so and asks to try again."""
+
+
+class NotDownloadedFile(FileBusy):
+    """Raised by link_files for a cloud file that isn't on this computer: it can't be hashed without downloading
+    it, so nothing is saved. A FileBusy, so every caller that shows FileBusy's message shows this one."""
 
 
 def file_hash(path: Path, stop=None, like: Optional[str] = None) -> str:
@@ -510,7 +742,8 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
     compare with it.
     A file that kept changing while it was read (FileChanging) is "missing", like any file that can't be read,
     unless the caller asks for `changing`: then it's CHANGING. Only callers that handle it ask (check_staleness,
-    link_files, confirm, Mender's rules)."""
+    link_files, confirm, Mender's rules). A cloud file that isn't on this computer is NOT_DOWNLOADED, and is
+    never read (Windows only, see CLOUD_FILES)."""
     from . import team  # team imports this module
     root = root or repo_root()
     result = {}
@@ -520,6 +753,8 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
         try:
             if not (root / path).is_file():
                 result[p] = "missing"
+            elif not_downloaded(root / path):
+                result[p] = NOT_DOWNLOADED
             elif p in pages:
                 if isinstance(pages[p], Exception):
                     raise pages[p]
@@ -528,6 +763,8 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
                 saved = (like or {}).get(p)
                 target = root / path  # a document's part raises FileChanging as its whole file does
                 result[p] = team._part_print(target, path, name, saved) if name else file_hash(target, like=saved)
+        except NotDownloaded:
+            result[p] = NOT_DOWNLOADED  # it went online only while it was looked at
         except OSError as e:
             result[p] = CHANGING if changing and isinstance(e, FileChanging) else "missing"
     return result
@@ -545,7 +782,7 @@ def _pdf_pages(paths: List[str], root: Path, like: dict) -> dict:
             by_file.setdefault(path, []).append((p, name))
     out = {}
     for path, links in by_file.items():
-        if len(links) < 2 or not (root / path).is_file():
+        if len(links) < 2 or not (root / path).is_file() or not_downloaded(root / path):
             continue
         try:
             states = pdfpart.page_states(root / path, [name for _, name in links])
@@ -617,8 +854,16 @@ def part_of_document(link: str, root: Path) -> str:
     if not link.strip():
         return ""
     path, name = team.split_link(root, relative(link, root))
-    if not name or not team.is_binary(root / path):
+    if not name:
         return ""
+    state = cloud_state(root / path)
+    if state:  # not sniffed or read (Windows): the same refusal link_files gives
+        return "Not saved: " + not_here_sentence([(path, state)])
+    try:
+        if not team.is_binary(root / path):
+            return ""
+    except NotDownloaded:  # it went online only just now
+        return "Not saved: " + not_here_sentence([(path, ONLINE)])
     if dochash.has_parts(path):
         return document_part_problem(root / path, path, name)
     return (f"\"{link.strip()}\" names a part of {path}, which isn't a text file: link the whole file ({path}). "
@@ -673,7 +918,28 @@ def link_files(paths: List[str], root: Optional[Path] = None) -> str:
     if busy:  # never save "missing" (or a guess) for a file that's there: the memory would be flagged for nothing
         raise FileBusy(f"Not saved: {' and '.join(busy)} {'is' if len(busy) == 1 else 'are'} being written right "
                        f"now; try again in a moment. Nothing changed.")
+    online = [p for p in rel if hashes[p] == NOT_DOWNLOADED]
+    if online:
+        from . import team
+        raise NotDownloadedFile("Not saved: " + not_here_sentence(
+            [(p, cloud_state(root / team.split_link(root, p)[0])) for p in online]))
+    if AS_GIT_STORES:
+        hashes = {p: _as_git_has_it(root, p, h) for p, h in hashes.items()}
     return ",".join(f"{p}@{hashes[p]}" for p in rel)
+
+
+def _as_git_has_it(root: Path, link: str, now: str) -> str:
+    """Windows only, when a link is saved: a whole file's hash as git really has it. Git keeps CRLF in a file whose
+    indexed version already has CRLF (convert.c, has_crlf_in_index), which blob_hash can't see without git: so
+    when the file would be converted but git has its raw blob, the raw hash is saved. One `git cat-file` per such
+    file, only when saving."""
+    if not BLOB.fullmatch(now or "") or not (root / link).is_file():  # a part's hash, a document's, or "missing"
+        return now
+    try:
+        raw = raw_blob_hash(root / link)
+    except OSError:
+        return now
+    return raw if raw != now and git_has_blob(root / link, raw) else now
 
 
 def _split(entry: str) -> tuple:
@@ -687,7 +953,11 @@ def moved_to(link: str, saved: str, root: Path) -> Optional[str]:
     contents" compares the kind of hash that was saved: a git blob, or a document's content hash (file_hash), so a
     document that was moved and saved again unchanged is still found."""
     from . import team
-    return team.moved_to(root, link, saved, same=lambda p, stop=None: file_hash(p, stop, like=saved))
+
+    def same(p, stop=None):
+        now = file_hash(p, stop, like=saved)
+        return saved if now != saved and _same_raw_bytes(p, saved, now, stop) in (True, KEEP) else now
+    return team.moved_to(root, link, saved, same=same)
 
 
 def what_happened(link: str, saved: str, now: str, root: Path) -> str:
@@ -713,12 +983,33 @@ def shown_link(link: str, root: Optional[Path] = None) -> str:
     return team.describe(link, root or repo_root())
 
 
+not_checked = {}  # memory id -> its links to files that aren't downloaded, from the last check_staleness
+couldnt_tell = set()  # (memory id, link) among those whose state Windows couldn't give (cloud_state UNSURE)
+
+
+def not_downloaded_note(links_by_memory: dict, unsure=frozenset()) -> List[str]:
+    """How a check explains the files it didn't read: one line per memory and reason."""
+    out = []
+    for mid, links in links_by_memory.items():
+        online = [link for link in links if (mid, link) not in unsure]
+        maybe = [link for link in links if (mid, link) in unsure]
+        if online:
+            out.append(f"[{mid}] wasn't checked against {', '.join(online)}: not downloaded on this computer (kept "
+                       f"online only), so it counts as unchanged until it's downloaded.")
+        if maybe:
+            out.append(f"[{mid}] wasn't checked against {', '.join(maybe)}: Windows couldn't say whether it's "
+                       f"downloaded, so it wasn't read and counts as unchanged until it can be checked.")
+    return out
+
+
 def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) -> List[str]:
     """Marks active memories stale when a file (or part of a file) they depend on has changed since they were
     saved. Returns one line per memory that just went stale. Defaults to the current project and repo."""
     project = project or project_name()
     root = root or repo_root()
     newly_stale = []
+    not_checked.clear()
+    couldnt_tell.clear()
     linked = []  # (id, text, [(link, saved hash)], the files as stored)
     for mid, _status, files, text in run("MEM.LIST", project):
         entries = [f.rsplit("@", 1) for f in files.split(",") if "@" in f]
@@ -734,18 +1025,27 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
         for mid, text, entries, files in linked:
             # A file being written as it was read (CHANGING) keeps its saved hash for this check: the next one
             # decides. Flagging it now could call a memory outdated over a half-written file.
-            changed, upgrade = [], {}
+            changed, upgrade, as_git = [], {}, set()
             for link, saved in entries:
                 now = current.get(link)
                 path, name = team.split_link(root, link)
-                if name and now not in (saved, CHANGING) and team.as_before(path, saved):
+                if name and now not in (saved, CHANGING, NOT_DOWNLOADED) and team.as_before(path, saved):
                     if link not in old_parts:
                         old_parts[link] = team._now(root, link, like=saved)
                     now = old_parts[link]
+                if now == NOT_DOWNLOADED:  # can't be read without downloading it: unchanged, saved hash kept
+                    not_checked.setdefault(mid, []).append(link)
+                    if cloud_state(root / path) == UNSURE:
+                        couldnt_tell.add((mid, link))
+                    continue
                 if now in (saved, CHANGING):
                     continue
                 same = _same_bytes(link, saved, now, root, by_bytes)
-                if same == CHANGING:
+                if same is None and not name:
+                    same = _same_raw_bytes(root / path, saved, now)
+                    if same is True:
+                        as_git.add(link)
+                if same in (CHANGING, KEEP):
                     continue
                 if same:
                     upgrade[link] = now
@@ -756,7 +1056,7 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
                 run("MEM.STATUS", mid, "stale", "REASON", f"{what} {FILE_CHANGE}")
                 newly_stale.append(f"[{mid}] \"{_shown(text)}\" is now marked outdated: {what}.")
             elif upgrade:
-                _hash_by_content(mid, files, upgrade)
+                _hash_by_content(mid, files, upgrade, as_git)
     return newly_stale
 
 
@@ -777,9 +1077,65 @@ def _same_bytes(link: str, saved: str, now: str, root: Path, by_bytes: dict):
     return CHANGING if by_bytes[link] == CHANGING else by_bytes[link] == saved
 
 
-def _hash_by_content(memory_id: str, files: str, upgrade: dict) -> None:
+KEEP = "keep"  # _same_raw_bytes: unchanged, and the saved hash stays as it is
+
+
+def _same_raw_bytes(target: Path, saved: str, now: str, stop=None):
+    """Windows only: for a whole file whose saved blob hash isn't its hash now (blob_hash), whether it's still the
+    saved version. True: the saved hash is the hash of its raw bytes, as blob_hash gave on Windows before it hashed
+    what git stores, so the link is upgraded to `now` (check_staleness). KEEP: unchanged, but the saved hash stays:
+    it's the raw bytes' hash and git has that blob (git keeps CRLF in a file whose indexed version already has
+    it, see git_has_blob), or git's settings couldn't be read just now (lineends.UNKNOWN) and the saved hash is one
+    of the file's two forms. False: changed. CHANGING as elsewhere. Anywhere but Windows, or for any other kind of
+    hash: None, compared as before."""
+    if not (AS_GIT_STORES and BLOB.fullmatch(saved or "") and BLOB.fullmatch(now or "")):
+        return None
+    try:
+        if raw_blob_hash(target, stop) == saved:
+            return KEEP if git_has_blob(target, saved) is not False else True
+        if lineends.rule(target) == lineends.UNKNOWN:  # `now` is the raw hash: the saved one may be the LF one
+            return KEEP if lf_blob_hash(target, stop) == saved else False
+        return False
+    except OSError:  # couldn't be read again just now (FileChanging, or any read error): the next check decides
+        return CHANGING
+
+
+_blobs_seen = set()  # (repo top, blob) that git said it has: an object, once there, stays for the session
+_blob_check_failed = {}  # repo top -> time.monotonic() of a `git cat-file` that failed
+
+
+def git_has_blob(target: Path, blob: str) -> Optional[bool]:
+    """Whether the git repo `target` is in has object `blob`: one `git cat-file -e` (remembered when it does). None
+    when that can't be told: no repo, git not usable, or git failed (then not asked again for
+    lineends.RETRY_SECONDS). Only for saving a link and the one-time upgrade, never for every recall."""
+    top = gitutil.dot_git(Path(target).parent)
+    if top is None or not gitutil.usable():
+        return None
+    key = str(top)
+    if (key, blob) in _blobs_seen:
+        return True
+    failed = _blob_check_failed.get(key)
+    if failed is not None and time.monotonic() - failed < lineends.RETRY_SECONDS:
+        return None
+    try:
+        out = gitutil.run(top, "cat-file", "-e", blob, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        _blob_check_failed[key] = time.monotonic()
+        return None
+    if out.returncode == 0:
+        _blobs_seen.add((key, blob))
+        return True
+    if out.returncode == 1:
+        return False  # git answered: no such object
+    _blob_check_failed[key] = time.monotonic()
+    return None
+
+
+def _hash_by_content(memory_id: str, files: str, upgrade: dict, as_git=()) -> None:
     """Re-saves the byte-hashed links in `upgrade` (link -> content hash) of a memory that isn't going stale, with
-    their content hash, so saving those documents again unchanged no longer flags it. Every other link stays
+    their content hash, so saving those documents again unchanged no longer flags it. On Windows the links in
+    `as_git` are re-saved the same way, with the blob git stores instead of the raw bytes' hash (_same_raw_bytes),
+    and the reason says so. Every other link stays
     exactly as stored. Logged in the memory's history. If it fails, nothing changes: the next check tries again,
     and until then the link is still compared by bytes. The links are read again just before the write, and if
     another tool changed them during the check, the upgrade is skipped (MEM.FILES replaces them all); the next
@@ -794,9 +1150,16 @@ def _hash_by_content(memory_id: str, files: str, upgrade: dict) -> None:
     for f in files.split(","):
         link, at, saved = f.rpartition("@")
         entries.append(f"{link}@{upgrade[link]}" if at and link in upgrade else f)
-    names = list(upgrade)
-    what = (f"{names[0]} is now hashed by its content" if len(names) == 1 else
-            f"{', '.join(names[:-1])} and {names[-1]} are now hashed by their content")
+    said = []
+    names = [n for n in upgrade if n not in as_git]
+    if names:
+        said.append(f"{names[0]} is now hashed by its content" if len(names) == 1 else
+                    f"{', '.join(names[:-1])} and {names[-1]} are now hashed by their content")
+    names = [n for n in upgrade if n in as_git]  # Windows: from its raw bytes to what git stores
+    if names:
+        said.append(f"{names[0]} is now hashed as git stores it" if len(names) == 1 else
+                    f"{', '.join(names[:-1])} and {names[-1]} are now hashed as git stores them")
+    what = "; ".join(said)
     try:
         run("MEM.FILES", memory_id, ",".join(entries), "REASON", f"{what}; unchanged")
     except Exception:
@@ -1269,10 +1632,28 @@ def explain_memory(memory_id: str) -> str:
     lines = [f"{d['id']}: \"{d['text']}\"",
              f"status: {d['status']}, project: {d['project']}",
              f"saved by: {d['source']}" + (f" (session {d['session']})" if d["session"] else ""),
-             f"linked files: {d['files'] or 'none'}",
-             "history:"]
+             f"linked files: {d['files'] or 'none'}"]
+    lines += _not_downloaded_lines(d["files"])
+    lines += ["history:"]
     lines += [f"  {when(t)}  {event}" + (f": {details}" if details else "") for t, event, details in d["history"]]
     return "\n".join(lines)
+
+
+def _not_downloaded_lines(files: str, root: Optional[Path] = None) -> List[str]:
+    """For explain_memory: the linked files that aren't downloaded on this computer, which no check reads."""
+    if not CLOUD_FILES or not files:
+        return []
+    from . import team
+    try:
+        root = root or repo_root()
+        paths = dict.fromkeys(team.split_link(root, _split(f)[0])[0] for f in files.split(",") if f)
+    except Exception:
+        return []
+    states = {path: cloud_state(root / path) for path in paths}
+    return [f"not downloaded: {path} is kept online only on this computer, so it isn't checked; the memory counts "
+            f"as unchanged until it's downloaded" if state == ONLINE else
+            f"couldn't check whether it's downloaded: Windows didn't say for {path}, so it isn't read; the memory "
+            f"counts as unchanged until it can be checked" for path, state in states.items() if state]
 
 
 def _explain_team(memory_id: str) -> str:
@@ -1288,6 +1669,7 @@ def _explain_team(memory_id: str) -> str:
         f"status: {mem.status}" + (f", possibly outdated: {', '.join(what)} since it was confirmed" if what else ""),
         f"written by: {mem.meta.get('author') or 'unknown'}" + (f" on {mem.meta['created']}" if mem.meta.get("created") else ""),
         f"linked files: {', '.join(p for p, _ in mem.files) or 'none'}",
+        *_not_downloaded_lines(",".join(p for p, _ in mem.files), root),
         "Its history is the file's git history (git log on that file)."])
 
 
@@ -1344,12 +1726,14 @@ def check_stale() -> str:
         stale = check_staleness()
     except EngineDown as e:
         return store_down(e)
+    note = not_downloaded_note(not_checked, couldnt_tell)
     if not stale:
-        return "All memories linked to files are still up to date."
+        return "\n".join(["All memories linked to files are still up to date."] + note)
     if MENDER_ON:
         _refresh_drafts()
-        return "\n".join(stale) + "\nMender drafts fixes for these: call list_stale, then propose_fix for any without a draft."
-    return "\n".join(stale)
+        return "\n".join(stale + note) + ("\nMender drafts fixes for these: call list_stale, then propose_fix for any "
+                                         "without a draft.")
+    return "\n".join(stale + note)
 
 
 @mcp.tool()

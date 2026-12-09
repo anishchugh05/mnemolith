@@ -118,7 +118,7 @@ def run(cwd, *args: str, **kwargs) -> subprocess.CompletedProcess:
 def repo_top(folder) -> Optional[Path]:
     """The top folder of the git repo `folder` is in, or None: not in a repo, no usable git, or git failed."""
     try:
-        out = run(folder, "rev-parse", "--show-toplevel", capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
+        out = run(folder, "rev-parse", "--show-toplevel", capture_output=True, text=True, timeout=5, encoding="utf-8")
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):  # a path that isn't UTF-8: never guessed
         return None
     return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None

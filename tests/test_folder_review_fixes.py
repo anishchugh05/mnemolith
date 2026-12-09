@@ -112,7 +112,7 @@ def desktop(home, db, monkeypatch):
 
 
 def desktop_env(config_file):
-    return json.loads(config_file.read_text())["mcpServers"]["mnemolith"]["env"]
+    return json.loads(config_file.read_text(encoding="utf-8"))["mcpServers"]["mnemolith"]["env"]
 
 
 def chosen(desktop, home):
@@ -143,9 +143,9 @@ def test_a_new_entry_gets_the_default_and_an_old_default_or_custom_project_is_ke
     done, _ = connect.connect_claude_desktop()
     assert done and desktop_env(desktop) == {"MEMORY_SOURCE": "claude-desktop", "MNEMOLITH_REPO": str(Path.home()),
                                              "MNEMOLITH_PROJECT": "claude-desktop"}
-    data = json.loads(desktop.read_text())
+    data = json.loads(desktop.read_text(encoding="utf-8"))
     data["mcpServers"]["mnemolith"]["env"]["MNEMOLITH_PROJECT"] = "my-desk"
-    desktop.write_text(json.dumps(data))
+    desktop.write_text(json.dumps(data), encoding="utf-8")
     connect.connect_claude_desktop()
     assert desktop_env(desktop)["MNEMOLITH_PROJECT"] == "my-desk"
 
@@ -162,7 +162,7 @@ def test_a_new_folder_given_on_purpose_still_replaces_the_old_one(desktop, home)
 def test_a_folder_registered_on_save_does_not_capture_its_subfolders(home, db, mems, monkeypatch):
     documents = plain(home, "Documents")
     (documents / "taxes").mkdir()
-    (documents / "list.md").write_text("milk\n")
+    (documents / "list.md").write_text("milk\n", encoding="utf-8")
     monkeypatch.chdir(documents)
     assert server.remember("The shopping list is in list.md.", files=["list.md"]).startswith("Saved as")
     assert db.values[server.REPO_KEY + "Documents"] == str(documents)  # the dashboard can still check its files
@@ -176,7 +176,7 @@ def test_a_folder_registered_on_save_does_not_capture_its_subfolders(home, db, m
 def test_a_folder_added_on_purpose_owns_its_subfolders(home, db, mems, monkeypatch):
     documents = plain(home, "Documents")
     (documents / "taxes").mkdir()
-    (documents / "list.md").write_text("milk\n")
+    (documents / "list.md").write_text("milk\n", encoding="utf-8")
     monkeypatch.chdir(documents)
     server.remember("The shopping list is in list.md.", files=["list.md"])
     repos.add(str(documents))  # `mnemolith add`, the dashboard and Desktop's --folder all go through repos.add
@@ -188,7 +188,7 @@ def test_a_folder_added_on_purpose_owns_its_subfolders(home, db, mems, monkeypat
 
 def test_saving_again_never_marks_a_folder_that_was_added_on_purpose(home, db, mems, monkeypatch):
     documents = plain(home, "Documents")
-    (documents / "list.md").write_text("milk\n")
+    (documents / "list.md").write_text("milk\n", encoding="utf-8")
     repos.add(str(documents))
     monkeypatch.chdir(documents)
     server.remember("The shopping list is in list.md.", files=["list.md"])
@@ -228,7 +228,7 @@ def failed_at_startup(home, db, monkeypatch):
     """An added Documents folder, a session started in Documents/taxes while the engine didn't answer."""
     documents = plain(home, "Documents")
     (documents / "taxes").mkdir()
-    (documents / "taxes" / "2026.md").write_text("Filed in April.\n")
+    (documents / "taxes" / "2026.md").write_text("Filed in April.\n", encoding="utf-8")
     repos.add(str(documents))
     monkeypatch.setattr(engine, "client", lambda *a, **k: HungProbe())  # the quick lookup times out
     monkeypatch.setattr(server, "_clock", lambda: 100.0)  # and the clock stays inside the retry wait
@@ -320,7 +320,7 @@ def test_thirty_missing_documents_share_one_deadline(home, mems, monkeypatch):
 def test_small_files_in_a_moved_file_search_are_bounded_by_the_deadline(home, monkeypatch):
     folder = plain(home, "notes")
     for i in range(50):
-        (folder / f"n{i:02}.md").write_text(f"note {i}\n")
+        (folder / f"n{i:02}.md").write_text(f"note {i}\n", encoding="utf-8")
     now = [0.0]
 
     def clock():
@@ -359,7 +359,7 @@ def test_hashing_stops_between_chunks_when_the_search_is_out_of_time(home, monke
 def test_personal_memories_cannot_link_folders(home):
     folder = plain(home, "notes")
     (folder / "sub").mkdir()
-    (folder / "sub" / "a.md").write_text("a\n")
+    (folder / "sub" / "a.md").write_text("a\n", encoding="utf-8")
     assert server.content_hashes(["sub"], folder) == {"sub": "missing"}  # saved as missing, never fingerprinted
 
 
@@ -368,7 +368,7 @@ def test_a_plain_folders_linked_folder_lists_every_file_that_is_not_hidden_as_be
     need_symlinks(folder)
     for name in ("docs/a.md", "docs/build/out.txt", "docs/node_modules/x.js", "docs/.hidden.md"):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text("x\n")
+        (folder / name).write_text("x\n", encoding="utf-8")
     os.symlink(folder / "docs" / "a.md", folder / "docs" / "link.md")
     old = sorted(p.relative_to(folder).as_posix() for p in (folder / "docs").rglob("*")
                  if p.is_file() and not any(part.startswith(".") for part in p.relative_to(folder / "docs").parts))
@@ -386,13 +386,16 @@ def test_team_memory_cannot_start_in_a_plain_folder(home, monkeypatch, capsys):
 
 # ---------- findings 7 and 8: Windows ----------
 
-def test_nothing_is_cached_on_windows(home, monkeypatch):
+def test_nothing_is_cached_on_windows_when_the_change_time_cant_be_read(home, monkeypatch):
+    # st_ctime is the creation time there, so without NTFS's ChangeTime (FAT, some network shares) every hash is
+    # fresh, as before; with it the cache works (tests/test_windows_cache.py)
     f = home / "big.pdf"
     f.write_bytes(os.urandom(1_200_000))
     old = f.stat().st_mtime - 60
     os.utime(f, (old, old))
     monkeypatch.setattr(server, "CACHE_SETTLE_SECONDS", 0.0)
-    monkeypatch.setattr(server, "os", types.SimpleNamespace(name="nt", fstat=os.fstat))
+    monkeypatch.setattr(server, "NO_CTIME", True)
+    monkeypatch.setattr(server, "ntfs_change_time", lambda path: None)
     calls = []
     real = server._blob_hash_now
     monkeypatch.setattr(server, "_blob_hash_now", lambda *a: calls.append(1) or real(*a))
@@ -402,8 +405,8 @@ def test_nothing_is_cached_on_windows(home, monkeypatch):
 
 
 class Entry:
-    def __init__(self, dev=1, attrs=0, junction=False):
-        self._dev, self._attrs, self._junction = dev, attrs, junction
+    def __init__(self, dev=1, attrs=0, junction=False, tag=0):
+        self._dev, self._attrs, self._junction, self._tag = dev, attrs, junction, tag
 
     def is_symlink(self):
         return False
@@ -415,15 +418,20 @@ class Entry:
         return True
 
     def stat(self, follow_symlinks=True):
-        return types.SimpleNamespace(st_dev=self._dev, st_file_attributes=self._attrs)
+        return types.SimpleNamespace(st_dev=self._dev, st_file_attributes=self._attrs, st_reparse_tag=self._tag)
 
 
 def test_the_walk_does_not_enter_junctions_reparse_points_or_mount_points(monkeypatch):
     assert team._not_a_real_folder(Entry(junction=True), 1)
-    assert team._not_a_real_folder(Entry(dev=2), 1)  # another device: a mount point
+    monkeypatch.setattr(team, "WINDOWS_WALK", False)  # Mac and Linux: a mount point is a folder on another device
+    assert team._not_a_real_folder(Entry(dev=2), 1)
     assert not team._not_a_real_folder(Entry(dev=1), 1)
-    monkeypatch.setattr(team, "os", types.SimpleNamespace(name="nt"))
-    assert team._not_a_real_folder(Entry(attrs=0x400), None)  # a reparse point (junction, mounted folder)
+    monkeypatch.setattr(team, "WINDOWS_WALK", True)  # round 3: by reparse tag, not every reparse point
+    assert team._not_a_real_folder(Entry(attrs=0x400, tag=0xA0000003), None)  # a junction or mounted folder
+    assert team._not_a_real_folder(Entry(dev=2, attrs=0x410, tag=0xA0000003), 1)  # a mount folder
+    assert team._not_a_real_folder(Entry(attrs=0x400, tag=0xA000000C), None)  # a symlink
+    assert not team._not_a_real_folder(Entry(attrs=0x410, tag=0x9000701A), None)  # a OneDrive folder: walked
+    assert not team._not_a_real_folder(Entry(dev=2, attrs=0x10), 1)  # st_dev alone says nothing on Windows
     assert not team._not_a_real_folder(Entry(attrs=0x10), None)  # a plain directory
 
 
@@ -484,7 +492,7 @@ def test_a_wide_folder_read_within_the_budget_gives_the_same_files_in_the_same_o
 def test_a_failed_location_write_after_the_marker_never_makes_a_folder_look_added(home, db, mems, monkeypatch):
     documents = plain(home, "Documents")
     (documents / "taxes").mkdir()
-    (documents / "list.md").write_text("milk\n")
+    (documents / "list.md").write_text("milk\n", encoding="utf-8")
     real_set = db.set
 
     def set_fails_for_the_location(key, value):
@@ -527,8 +535,8 @@ def slow_git(monkeypatch):
 
 def test_a_slow_git_listing_still_leaves_the_search_its_two_seconds(home, monkeypatch):
     root = git_init(home / "shop")
-    (root / "renamed.txt").write_text("The deploy key lives in the vault.\n")
-    (root / "other.txt").write_text("Something else.\n")
+    (root / "renamed.txt").write_text("The deploy key lives in the vault.\n", encoding="utf-8")
+    (root / "other.txt").write_text("Something else.\n", encoding="utf-8")
     saved = team.fingerprint(root / "renamed.txt")
     now = slow_git(monkeypatch)
     with team.search_pass():

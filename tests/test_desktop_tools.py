@@ -112,8 +112,8 @@ class Installs:
         """Another install (another version, or the same version from another engine file) starts the engine."""
         self.running = True
         self.pid += 1
-        config.PID_FILE.write_text(str(self.pid))
-        config.STAMP_FILE.write_text(stamp)
+        config.PID_FILE.write_text(str(self.pid), encoding="utf-8")
+        config.STAMP_FILE.write_text(stamp, encoding="utf-8")
 
 
 OURS = "ours0000ours0000"
@@ -176,7 +176,7 @@ def test_reading_a_stamp_never_fails(installs):
     assert engine.read_stamp() == (None, "")  # no stamp at all
     for text, expected in (("", (None, "")), ("  \n", (None, "")), (OLD_STAMP + "\n", (None, OLD_STAMP)),
                            ("0.5.0 " + OURS, ("0.5.0", OURS)), ("0.6.0 extra " + OURS, ("0.6.0", OURS))):
-        stamp.write_text(text)
+        stamp.write_text(text, encoding="utf-8")
         assert engine.read_stamp() == expected, text
     stamp.write_bytes(b"\xff\xfe\x00 \x80")  # garbled: read, compared as an unreadable version, no error
     version, fingerprint = engine.read_stamp()
@@ -194,7 +194,7 @@ def test_a_newer_install_restarts_an_engine_an_older_version_started(installs):
     assert engine.needs_upgrade() and engine.needs_upgrade(explicit=True)
     engine.ensure_running()
     assert installs.stops == 1 and len(installs.starts) == 1
-    assert config.STAMP_FILE.read_text() == "0.5.0 " + OURS
+    assert config.STAMP_FILE.read_text(encoding="utf-8") == "0.5.0 " + OURS
 
 
 def test_a_stamp_without_a_version_counts_as_older(installs, monkeypatch):
@@ -203,7 +203,7 @@ def test_a_stamp_without_a_version_counts_as_older(installs, monkeypatch):
     monkeypatch.setattr(engine, "__version__", "0.4.5")  # even this branch's own version number before the bump
     assert engine.needs_upgrade()
     engine.ensure_running()
-    assert installs.stops == 1 and config.STAMP_FILE.read_text() == "0.4.5 " + OURS
+    assert installs.stops == 1 and config.STAMP_FILE.read_text(encoding="utf-8") == "0.4.5 " + OURS
 
 
 def test_a_beta_never_restarts_the_final_release_even_when_asked(installs, monkeypatch, capsys):
@@ -219,7 +219,7 @@ def test_the_final_release_upgrades_a_beta_engine_by_itself(installs):
     installs.started_by_another("0.5.0b1 " + "b" * 16)
     assert engine.needs_upgrade()  # automatic: this install is 0.5.0
     engine.ensure_running()
-    assert installs.stops == 1 and config.STAMP_FILE.read_text() == "0.5.0 " + OURS
+    assert installs.stops == 1 and config.STAMP_FILE.read_text(encoding="utf-8") == "0.5.0 " + OURS
 
 
 def test_an_older_install_leaves_a_newer_engine_alone_even_when_asked(installs):
@@ -231,7 +231,7 @@ def test_an_older_install_leaves_a_newer_engine_alone_even_when_asked(installs):
     assert installs.stops == 0 and installs.starts == []
     assert said.startswith("Engine already running on ")
     assert "started by Mnemolith 0.6.0, newer than this install (0.5.0), so it was left running" in said
-    assert config.STAMP_FILE.read_text() == "0.6.0 " + "e" * 16
+    assert config.STAMP_FILE.read_text(encoding="utf-8") == "0.6.0 " + "e" * 16
 
 
 def test_the_same_version_from_another_engine_file_restarts_only_when_asked(installs, capsys):
@@ -242,13 +242,13 @@ def test_the_same_version_from_another_engine_file_restarts_only_when_asked(inst
     assert cli.cmd_start(None) == 0  # `mnemolith start`
     assert installs.stops == 1 and len(installs.starts) == 1
     assert "Engine updated and restarted" in capsys.readouterr().out
-    assert config.STAMP_FILE.read_text() == "0.5.0 " + OURS
+    assert config.STAMP_FILE.read_text(encoding="utf-8") == "0.5.0 " + OURS
     assert not engine.needs_upgrade(explicit=True)  # now the same engine file
 
 
 def test_the_engine_this_install_started_is_left_alone(installs):
     engine.ensure_running()
-    assert len(installs.starts) == 1 and config.STAMP_FILE.read_text() == "0.5.0 " + OURS
+    assert len(installs.starts) == 1 and config.STAMP_FILE.read_text(encoding="utf-8") == "0.5.0 " + OURS
     engine.ensure_running()
     assert engine.start(explicit=True) == f"Engine already running on {config.HOST}:{config.PORT}."
     assert len(installs.starts) == 1 and installs.stops == 0
@@ -256,7 +256,7 @@ def test_the_engine_this_install_started_is_left_alone(installs):
 
 def test_an_engine_this_install_didnt_start_is_left_alone(installs, monkeypatch):
     installs.running = True  # answering, but no pid file of ours: someone started it by hand
-    config.STAMP_FILE.write_text(OLD_STAMP)
+    config.STAMP_FILE.write_text(OLD_STAMP, encoding="utf-8")
     monkeypatch.setattr(engine, "running_pid", lambda: None)
     assert not engine.needs_upgrade() and not engine.needs_upgrade(explicit=True)
     assert engine.newer_engine() is None
@@ -296,7 +296,7 @@ def test_two_upgrades_far_apart_or_by_different_versions_are_not_a_flip(installs
     now = time.time()
     assert not engine._note_upgrade(now)
     assert not engine._note_upgrade(now + engine.FLIP_WINDOW + 1)  # long after: a one-off, not taking turns
-    engine._upgrade_file().write_text(f"{now} 0.4.9 {'f' * 16}")  # replaced last time by another version
+    engine._upgrade_file().write_text(f"{now} 0.4.9 {'f' * 16}", encoding="utf-8")  # replaced last time by another version
     assert not engine._note_upgrade(now + 1)
     assert engine._note_upgrade(now + 2)  # this version again, within the window
     assert engine.flipping(now + 3)
@@ -311,7 +311,7 @@ def test_the_flip_message_names_no_command_in_claude_desktop(installs, desktop):
 
 def test_stop_and_status_work_with_the_new_stamp(installs, capsys):
     engine.ensure_running()
-    assert config.STAMP_FILE.read_text() == "0.5.0 " + OURS
+    assert config.STAMP_FILE.read_text(encoding="utf-8") == "0.5.0 " + OURS
     assert cli.cmd_stop(None) == 0 and "Engine stopped." in capsys.readouterr().out
 
 
@@ -530,7 +530,7 @@ def mac(tmp_path, monkeypatch):
 def install_jdk(folder, name: str) -> str:
     java = folder / name / "Contents" / "Home" / "bin" / "java"
     java.parent.mkdir(parents=True)
-    java.write_text("")
+    java.write_text("", encoding="utf-8")
     return str(java)
 
 
@@ -615,13 +615,13 @@ sys.exit(int(sys.argv[3]))
 @pytest.mark.skipif(os.name == "nt", reason="sets BROWSER to a shell-style command line, which is POSIX-only")
 def test_the_browser_is_opened_with_webbrowser_and_nothing_reaches_stdout(tmp_path, monkeypatch, capfd):
     script, log = tmp_path / "browser.py", tmp_path / "opened.txt"
-    script.write_text(BROWSER_SCRIPT)
+    script.write_text(BROWSER_SCRIPT, encoding="utf-8")
     url = "http://127.0.0.1:7381/#token=abc"
     # only a BROWSER that succeeds: when it fails, webbrowser goes on to the next browser, the computer's real one
     monkeypatch.setenv("BROWSER", f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} %s "
                                   f"{shlex.quote(str(log))} 0")
     assert ui.open_in_browser(url) is True
-    assert log.read_text().splitlines() == [url]
+    assert log.read_text(encoding="utf-8").splitlines() == [url]
     assert capfd.readouterr().out == ""
 
 
@@ -741,7 +741,7 @@ def test_open_dashboard_against_a_real_engine(tmp_path, monkeypatch, capfd, term
         status, body = get(url, ADDRESS.search(url).group(2))
         assert status == 200 and "projects" in body, (status, body)
         assert ADDRESS.search(server.open_dashboard()).group(0) == url
-        assert config.STAMP_FILE.read_text() == f"{engine.__version__} {engine.jar_fingerprint()}"
+        assert config.STAMP_FILE.read_text(encoding="utf-8") == f"{engine.__version__} {engine.jar_fingerprint()}"
         assert capfd.readouterr().out == ""
     finally:
         if ui._background is not None:

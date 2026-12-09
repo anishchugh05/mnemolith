@@ -145,6 +145,8 @@ def _part_kind(root: Optional[Path], file: str, part: str, texts: Optional[dict]
         if ("text", file) not in texts:
             try:
                 small = full.is_file() and st.st_size <= MAX_PART_FILE and not team.is_binary(full)
+                if small:
+                    server.must_be_here(full)  # kept online only (Windows): never read; "part" below
                 texts[("text", file)] = full.read_bytes().decode("utf-8", errors="replace") if small else None
             except OSError:
                 texts[("kind", file, part)] = "part"  # this request only; never kept as an answer
@@ -831,9 +833,14 @@ def _file_entry(root: Path, rel: str) -> dict:
     """A file a note can link: "text" (not team.is_binary) and "has_parts" (a text file, or a .docx, .xlsx or .pdf
     whose sections, sheets or pages can be linked: see api_parts)."""
     full = root / rel
-    text = not team.is_binary(full)
+    if server.not_downloaded(full):  # kept online only (Windows): not sniffed, and no parts offered
+        return {"path": rel, **describe_link(rel, root), "text": False, "has_parts": False, "downloaded": False}
+    try:
+        text = not team.is_binary(full)
+    except server.NotDownloaded:  # it went online only just now
+        return {"path": rel, **describe_link(rel, root), "text": False, "has_parts": False, "downloaded": False}
     return {"path": rel, **describe_link(rel, root), "text": text,  # root: "a#b.md" is one file
-            "has_parts": text or dochash.has_parts(rel)}
+            "has_parts": text or dochash.has_parts(rel), "downloaded": True}
 
 
 def api_files(q, _body) -> dict:
@@ -927,12 +934,18 @@ def api_parts(q, _body) -> dict:
     rel = _project_file(root, _need(q, "path"))
     out = _file_entry(root, rel)
     full = root / rel
+    if not out["downloaded"] or server.not_downloaded(full):
+        return dict(out, parts=[], message=f"{out['name']} isn't downloaded on this computer (kept online only), and "
+                                           f"Mnemolith doesn't download files to read them, so its parts can't be "
+                                           f"listed. Open it once, or choose \"Always keep on this device\", then "
+                                           f"try again.")
     if not out["text"] and dochash.has_parts(rel):
         return dict(out, **_document_parts(full, out["name"]))
     if not out["text"]:
         return dict(out, parts=[], message=f"{out['name']} is linked as a whole file.")
     if full.stat().st_size > MAX_PART_FILE:
         return dict(out, parts=[], message=f"{out['name']} is too big to list its parts. Link the whole file.")
+    server.must_be_here(full)
     text = full.read_bytes().decode("utf-8", errors="replace")  # read as team._now reads a part
     return dict(out, parts=team.parts_of(text, team.is_markdown(rel)), message="")
 

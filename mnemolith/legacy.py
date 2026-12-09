@@ -24,7 +24,7 @@ def _stop_old_engine() -> None:
     """The old install's engine may still be running from the old folder; stop it so the folder can move."""
     from . import engine
     try:
-        pid = int((OLD_HOME / "engine.pid").read_text().strip())
+        pid = int((OLD_HOME / "engine.pid").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return
     if engine.probe() != "ours" or not engine._alive(pid):

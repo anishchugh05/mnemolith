@@ -39,7 +39,8 @@ def java_install_hint() -> str:
 
 def _java_version(java: str) -> Optional[int]:
     try:
-        out = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=15)
+        out = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=15, encoding="utf-8",
+                             errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
     match = re.search(r'version "(\d+)(?:\.(\d+))?', out.stderr + out.stdout)
@@ -181,7 +182,7 @@ def port_taken_message() -> str:
 def _start_lock():
     """Several AI sessions can start at once and all try to launch the engine; only one may."""
     config.HOME.mkdir(parents=True, exist_ok=True)
-    with open(config.HOME / "start.lock", "a+") as f:
+    with open(config.HOME / "start.lock", "a+", encoding="utf-8") as f:
         f.seek(0)
         if os.name == "nt":
             import msvcrt
@@ -212,14 +213,14 @@ def _migrate_old_data() -> Optional[str]:
 
 def _read_pid() -> Optional[int]:
     try:
-        return int(config.PID_FILE.read_text().strip())
+        return int(config.PID_FILE.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
 
 
 def _log_tail(lines: int = 15) -> str:
     try:
-        return "\n".join(config.LOG_FILE.read_text(errors="replace").splitlines()[-lines:])
+        return "\n".join(config.LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
     except OSError:
         return ""
 
@@ -284,7 +285,7 @@ def read_stamp() -> Tuple[Optional[str], str]:
     """(version, fingerprint) of the engine we started last. (None, fingerprint) for a stamp written before stamps
     had a version, (None, "") when there's no stamp. Never raises."""
     try:
-        parts = config.STAMP_FILE.read_text(errors="replace").split()
+        parts = config.STAMP_FILE.read_text(encoding="utf-8", errors="replace").split()
     except OSError:
         return None, ""
     if not parts:
@@ -343,14 +344,14 @@ def _note_upgrade(now: Optional[float] = None) -> bool:
     now = time.time() if now is None else now
     flipped = False
     try:
-        when, *was = _upgrade_file().read_text().split()
+        when, *was = _upgrade_file().read_text(encoding="utf-8").split()
         flipped = 0 <= now - float(when) < FLIP_WINDOW and " ".join(was) == stamp()
     except (OSError, ValueError):
         pass
     try:
-        _upgrade_file().write_text(f"{now} {stamp()}")
+        _upgrade_file().write_text(f"{now} {stamp()}", encoding="utf-8")
         if flipped:
-            _flip_file().write_text(str(now))
+            _flip_file().write_text(str(now), encoding="utf-8")
     except OSError:
         pass
     return flipped
@@ -360,7 +361,7 @@ def flipping(now: Optional[float] = None) -> bool:
     """Whether an older install was seen taking the engine back recently (see _note_upgrade). Never raises."""
     now = time.time() if now is None else now
     try:
-        return 0 <= now - float(_flip_file().read_text().strip()) < FLIP_SHOWN_FOR
+        return 0 <= now - float(_flip_file().read_text(encoding="utf-8").strip()) < FLIP_SHOWN_FOR
     except (OSError, ValueError):
         return False
 
@@ -422,7 +423,7 @@ def start(wait: float = 60, explicit: bool = False) -> str:
             log.flush()
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                        cwd=str(config.HOME), **detach)
-        config.PID_FILE.write_text(str(process.pid))
+        config.PID_FILE.write_text(str(process.pid), encoding="utf-8")
 
         deadline = time.time() + wait
         while time.time() < deadline:
@@ -431,7 +432,7 @@ def start(wait: float = 60, explicit: bool = False) -> str:
                                   + _log_tail())
             state = probe()
             if state == "ours":
-                config.STAMP_FILE.write_text(stamp())
+                config.STAMP_FILE.write_text(stamp(), encoding="utf-8")
                 started = (f"Engine {'updated and restarted' if upgraded else 'started'} on {config.HOST}:{config.PORT} "
                            f"(data in {config.DATA_DIR}).")
                 if from_older and _note_upgrade():
@@ -458,7 +459,7 @@ def _java_or_download() -> str:
                   f"for Mnemolith into {javart.JAVA_DIR} (about 50 MB, only the first time).")
         print(notice, file=sys.stderr, flush=True)  # stderr: stdout carries the MCP protocol
         try:
-            with open(config.LOG_FILE, "a") as log:
+            with open(config.LOG_FILE, "a", encoding="utf-8", errors="replace") as log:
                 log.write(f"\n{time.strftime('%Y-%m-%d %H:%M:%S')} {notice}\n")
         except OSError:
             pass
@@ -479,7 +480,8 @@ def ensure_running() -> None:
 
 def _alive(pid: int) -> bool:
     if os.name == "nt":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True)
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True, encoding="utf-8",
+                             errors="replace")
         return str(pid) in out.stdout
     try:
         os.kill(pid, 0)

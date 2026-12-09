@@ -22,14 +22,14 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(team, "_vectors", None)
     root = tmp_path / "shop"
     root.mkdir()
-    (root / "package.json").write_text('{"packageManager": "pnpm"}\n')
+    (root / "package.json").write_text('{"packageManager": "pnpm"}\n', encoding="utf-8")
     return root
 
 
 def write(root, name, text):
     path = team.folder(root) / "memories" / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return path
 
 
@@ -41,12 +41,12 @@ def test_init_creates_the_folder_then_joining_touches_nothing(repo):
     first = team.init(repo)
     assert first["created"] and team.joined(repo)
     assert (team.folder(repo) / "README.md").is_file()
-    readme = (team.folder(repo) / "README.md").read_text()
+    readme = (team.folder(repo) / "README.md").read_text(encoding="utf-8")
     team.leave(repo)
     assert not team.joined(repo)
     second = team.init(repo)
     assert not second["created"] and team.joined(repo)
-    assert (team.folder(repo) / "README.md").read_text() == readme
+    assert (team.folder(repo) / "README.md").read_text(encoding="utf-8") == readme
 
 
 def test_a_hand_written_file_with_no_header_is_just_a_fact(repo):
@@ -64,7 +64,7 @@ def test_header_is_read_and_unknown_lines_survive_a_rewrite(repo):
     assert mem.meta["author"] == "Sam Lee" and mem.files == [("package.json", "")]
     assert team.changed(mem, repo) == []  # no fingerprint yet, so nothing to compare
     team.confirm(repo, "pnpm")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "ticket: SHOP-12" in text and "author: Sam Lee" in text and text.endswith("We use pnpm, not npm.\n")
     assert f"  - package.json@{team.fingerprint(repo / 'package.json')}" in text
 
@@ -73,7 +73,7 @@ def test_a_changed_file_marks_the_memory_until_it_is_confirmed(repo):
     team.init(repo)
     write(repo, "pnpm", "---\nfiles:\n  - package.json\n---\nWe use pnpm, not npm.\n")
     team.confirm(repo, "pnpm")
-    (repo / "package.json").write_text('{"packageManager": "yarn"}\n')
+    (repo / "package.json").write_text('{"packageManager": "yarn"}\n', encoding="utf-8")
     mem = team.find(repo, "pnpm")
     assert team.changed(mem, repo) == ["package.json changed"]
     assert "possibly outdated: package.json changed" in team.line(mem, repo)
@@ -86,7 +86,7 @@ def test_restoring_the_exact_original_content_makes_the_approval_valid_again(rep
     original = (repo / "package.json").read_bytes()
     write(repo, "pnpm", "---\nfiles:\n  - package.json\n---\nWe use pnpm, not npm.\n")
     team.confirm(repo, "pnpm")
-    (repo / "package.json").write_text('{"packageManager": "yarn"}\n')
+    (repo / "package.json").write_text('{"packageManager": "yarn"}\n', encoding="utf-8")
     assert team.changed(team.find(repo, "pnpm"), repo) == ["package.json changed"]
     (repo / "package.json").write_bytes(original)
     assert team.changed(team.find(repo, "pnpm"), repo) == []
@@ -124,7 +124,7 @@ def test_nothing_is_read_until_this_person_joins(repo):
 
 def test_ids_cant_reach_outside_the_folder(repo):
     team.init(repo)
-    (repo / "secret.md").write_text("hidden\n")
+    (repo / "secret.md").write_text("hidden\n", encoding="utf-8")
     assert team.find(repo, "team:../../secret") is None
     assert team.find(repo, "team:..") is None
 
@@ -228,7 +228,7 @@ def test_add_writes_a_file_links_real_files_only_and_updates_the_index(repo):
     again = team.find(repo, mem.id)
     assert again.meta["author"] == "Sam Lee" and again.meta["status"] == "active" and again.meta["mnemolith"] == "1"
     assert team.add(repo, "We use pnpm, not npm.").name == "we-use-pnpm-not-npm-2"
-    index = (repo / "mnemolith.md").read_text()
+    index = (repo / "mnemolith.md").read_text(encoding="utf-8")
     assert "- We use pnpm, not npm. (we-use-pnpm-not-npm)" in index and not team.index_outdated(repo)
 
 
@@ -239,10 +239,10 @@ def test_the_index_follows_hand_edits_and_never_carries_a_secret(repo):
     write(repo, "deploys", "Deploys go out on Tuesdays.\n")
     assert team.index_outdated(repo)
     assert team.write_index(repo) and not team.write_index(repo)
-    index = (repo / "mnemolith.md").read_text()
+    index = (repo / "mnemolith.md").read_text(encoding="utf-8")
     assert "Deploys go out on Tuesdays. (deploys)" in index and "hunter2" not in index
     team.retire(repo, "deploys")
-    assert "Tuesdays" not in (repo / "mnemolith.md").read_text()
+    assert "Tuesdays" not in (repo / "mnemolith.md").read_text(encoding="utf-8")
     assert team.find(repo, "deploys").status == "retired" and team.find(repo, "deploys").path.is_file()
 
 
@@ -276,7 +276,7 @@ def test_a_secret_stops_a_promotion_before_anything_is_written_or_retired(repo, 
     monkeypatch.setattr(server, "run", run)
     with pytest.raises(team.SecretFound):
         team.promote(repo, "shop", "m8")
-    assert calls == ["MEM.GET"] and team.load(repo) == [] and "hunter2" not in (repo / "mnemolith.md").read_text()
+    assert calls == ["MEM.GET"] and team.load(repo) == [] and "hunter2" not in (repo / "mnemolith.md").read_text(encoding="utf-8")
 
 
 def test_notes_files_become_team_memories_without_secrets_or_repeats(repo):
@@ -284,7 +284,7 @@ def test_notes_files_become_team_memories_without_secrets_or_repeats(repo):
     team.add(repo, "Run the tests with `make test`.")
     (repo / "CLAUDE.md").write_text("# shop\n\n## Conventions\n\n- We use pnpm, not npm. See package.json.\n"
                                     "- Run the tests with `make test`.\n- The admin password: hunter2\n"
-                                    "- [ ] finish the docs\n")
+                                    "- [ ] finish the docs\n", encoding="utf-8")
     found = team.notes_to_import(repo)
     assert [n["text"] for n in found["notes"]] == ["Conventions: We use pnpm, not npm. See package.json."]
     assert found["notes"][0]["files"] == ["package.json"] and found["held_back_count"] == 1
@@ -297,7 +297,7 @@ def test_a_merge_conflict_is_noticed_and_kept_out_of_recall(repo):
     path = write(repo, "deploys", "<<<<<<< HEAD\nDeploys go out on Tuesdays.\n=======\n"
                                   "Deploys go out on Thursdays.\n>>>>>>> sam/deploy-day\n")
     assert team.conflicted(team.find(repo, "deploys")) and team.current(repo) == []
-    path.write_text("Deploys go out on Thursdays.\n")
+    path.write_text("Deploys go out on Thursdays.\n", encoding="utf-8")
     assert len(team.current(repo)) == 1
 
 
@@ -324,18 +324,18 @@ def test_a_conflict_shows_both_wordings_and_holds_off_the_index(repo):
     team.add(repo, "Deploys go out on Mondays.")
     path = team.find(repo, "deploys-go-out-on-mondays").path
     path.write_text("---\nmnemolith: 1\nstatus: active\n---\n<<<<<<< HEAD\nDeploys go out on Tuesdays.\n=======\n"
-                    "Deploys go out on Thursdays.\n>>>>>>> b308ec8 (deploy day)\n")
+                    "Deploys go out on Thursdays.\n>>>>>>> b308ec8 (deploy day)\n", encoding="utf-8")
     mem = team.find(repo, "deploys-go-out-on-mondays")
     assert team.sides(mem) == ("Deploys go out on Tuesdays.", "Deploys go out on Thursdays.")
     assert not team.index_outdated(repo)  # not until the conflict is settled
-    path.write_text("---\nmnemolith: 1\nstatus: active\n---\nDeploys go out on Thursdays.\n")
+    path.write_text("---\nmnemolith: 1\nstatus: active\n---\nDeploys go out on Thursdays.\n", encoding="utf-8")
     assert team.sides(team.find(repo, "deploys-go-out-on-mondays")) is None and team.index_outdated(repo)
 
 
 def test_files_a_memory_names_are_linked_even_if_not_passed(repo):
     team.init(repo)
     (repo / "shop").mkdir()
-    (repo / "shop" / "v1.py").write_text("x = 1\n")
+    (repo / "shop" / "v1.py").write_text("x = 1\n", encoding="utf-8")
     mem = team.add(repo, "API v1 (shop/v1.py) is frozen: never change its fields.")
     assert [p for p, _ in mem.files] == ["shop/v1.py"]
 
@@ -350,13 +350,13 @@ def test_a_plain_word_password_is_left_for_a_person(repo):
 def git(repo, *args):
     import subprocess
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=repo,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
 
 
 def test_a_path_with_an_at_sign_survives_being_written_and_read(repo):
     team.init(repo)
     (repo / "packages" / "@acme" / "ui").mkdir(parents=True)
-    (repo / "packages" / "@acme" / "ui" / "button.js").write_text("x\n")
+    (repo / "packages" / "@acme" / "ui" / "button.js").write_text("x\n", encoding="utf-8")
     mem = team.add(repo, "Buttons live in the ui package.", ["packages/@acme/ui/button.js"])
     again = team.find(repo, mem.name)
     assert again.files == mem.files and again.files[0][0] == "packages/@acme/ui/button.js"
@@ -366,14 +366,14 @@ def test_a_path_with_an_at_sign_survives_being_written_and_read(repo):
 def test_a_folder_can_be_linked_and_any_change_inside_it_counts(repo):
     team.init(repo)
     (repo / "shop" / "payments").mkdir(parents=True)
-    (repo / "shop" / "payments" / "gateway.py").write_text("def charge(): pass\n")
+    (repo / "shop" / "payments" / "gateway.py").write_text("def charge(): pass\n", encoding="utf-8")
     mem = team.add(repo, "The payments folder belongs to the payments team.", ["shop/payments/"])
     assert [p for p, _ in mem.files] == ["shop/payments"]
     assert team.changed(team.find(repo, mem.name), repo) == []
-    (repo / "shop" / "payments" / "refunds.py").write_text("x = 1\n")
+    (repo / "shop" / "payments" / "refunds.py").write_text("x = 1\n", encoding="utf-8")
     assert team.changed(team.find(repo, mem.name), repo) == ["shop/payments changed"]
     team.confirm(repo, mem.name)
-    (repo / "shop" / "payments" / "gateway.py").write_text("def charge(): return 1\n")
+    (repo / "shop" / "payments" / "gateway.py").write_text("def charge(): return 1\n", encoding="utf-8")
     assert team.changed(team.find(repo, mem.name), repo) == ["shop/payments changed"]
 
 
@@ -384,15 +384,15 @@ def test_memories_in_any_language_get_a_real_file_name(repo):
 
 
 def test_starting_a_team_memory_writes_the_list_and_its_merge_rule_once(repo):
-    (repo / ".gitattributes").write_text("* text=auto")
+    (repo / ".gitattributes").write_text("* text=auto", encoding="utf-8")
     team.init(repo)
     assert (repo / "mnemolith.md").is_file() and not team.index_outdated(repo)
-    rules = (repo / ".gitattributes").read_text()
+    rules = (repo / ".gitattributes").read_text(encoding="utf-8")
     assert rules.startswith("* text=auto\n") and rules.count("mnemolith.md merge=union") == 1
     assert not team.ensure_merge_rule(repo)
     team.leave(repo)
     team.init(repo)  # joining touches nothing in the repo
-    assert (repo / ".gitattributes").read_text() == rules
+    assert (repo / ".gitattributes").read_text(encoding="utf-8") == rules
 
 
 def test_two_people_sharing_on_different_branches_merge_without_a_conflict(repo, tmp_path):
@@ -411,14 +411,14 @@ def test_two_people_sharing_on_different_branches_merge_without_a_conflict(repo,
     merged = git(repo, "merge", "-q", "a", "-m", "merge")
     assert merged.returncode == 0, merged.stdout + merged.stderr
     assert len(team.current(repo)) == 4 and not team.index_outdated(repo)
-    listed = (repo / "mnemolith.md").read_text()
+    listed = (repo / "mnemolith.md").read_text(encoding="utf-8")
     assert all(text in listed for text in ("Tuesdays", "Never cache", "frozen", "cents")) and "<<<<" not in listed
 
 
 def test_a_list_left_in_conflict_is_rebuilt_by_sync(repo):
     team.init(repo)
     team.add(repo, "Money is stored in cents.")
-    (repo / "mnemolith.md").write_text("<<<<<<< HEAD\n- a (a)\n=======\n- b (b)\n>>>>>>> x\n")
+    (repo / "mnemolith.md").write_text("<<<<<<< HEAD\n- a (a)\n=======\n- b (b)\n>>>>>>> x\n", encoding="utf-8")
     assert team.index_outdated(repo) and team.write_index(repo) and not team.index_outdated(repo)
 
 
@@ -429,15 +429,15 @@ def test_a_starter_run_is_capped_and_the_pointer_is_added_once(repo, monkeypatch
     assert team.starter_limit() == 30
     cmd = team.starter_command(repo, "claude", "claude", repo / "mcp.json", limit=30)
     assert cmd[:2] == ["claude", "-p"] and "--strict-mcp-config" in cmd and "Edit" not in cmd and "Write" not in cmd
-    (repo / "CLAUDE.md").write_text("# shop\n")
+    (repo / "CLAUDE.md").write_text("# shop\n", encoding="utf-8")
     assert [p.name for p in team.add_pointer(repo)] == ["CLAUDE.md"]
-    assert team.add_pointer(repo) == [] and (repo / "CLAUDE.md").read_text().count("mnemolith.md") == 1
+    assert team.add_pointer(repo) == [] and (repo / "CLAUDE.md").read_text(encoding="utf-8").count("mnemolith.md") == 1
 
 
 def test_max_files_counts_the_files_the_text_names_too(repo):
     team.init(repo)
     for name in ("pyproject.toml", "server.json", "setup.cfg", "VERSION"):
-        (repo / name).write_text("x\n")
+        (repo / name).write_text("x\n", encoding="utf-8")
     mem = team.add(repo, "Bump pyproject.toml, server.json, setup.cfg and VERSION together.", ["VERSION"], max_files=3)
     assert [p for p, _ in mem.files] == ["VERSION", "pyproject.toml", "server.json"]
 
@@ -447,8 +447,8 @@ def test_team_memorys_own_files_are_never_linked(repo):
     mem = team.add(repo, "mnemolith.md is generated from .mnemolith/team/memories/.", ["mnemolith.md", ".mnemolith/team/README.md"])
     assert mem.files == []
     path = mem.path
-    path.write_text(path.read_text().replace("---\nmnemolith", "---\nmnemolith", 1).replace(
-        "status: active", "status: active\nfiles:\n  - mnemolith.md@000000000000", 1))
+    path.write_text(path.read_text(encoding="utf-8").replace("---\nmnemolith", "---\nmnemolith", 1).replace(
+        "status: active", "status: active\nfiles:\n  - mnemolith.md@000000000000", 1), encoding="utf-8")
     assert team.confirm(repo, mem.name).files == []  # confirming drops an old link to it
 
 
@@ -468,7 +468,7 @@ def test_a_renamed_file_is_followed_when_the_memory_is_confirmed(repo):
     git(repo, "init", "-q")
     team.init(repo)
     (repo / "shop").mkdir()
-    (repo / "shop" / "pricing.py").write_text("RATE = 8\n")
+    (repo / "shop" / "pricing.py").write_text("RATE = 8\n", encoding="utf-8")
     mem = team.add(repo, "The tax rate lives in the pricing module.", ["shop/pricing.py"])
     (repo / "shop" / "pricing.py").rename(repo / "shop" / "prices.py")
     assert team.changed(team.find(repo, mem.name), repo) == ["shop/pricing.py moved to shop/prices.py"]
@@ -499,26 +499,26 @@ class Cart:
 
 def test_a_memory_can_follow_one_part_of_a_file(repo):
     team.init(repo)
-    (repo / "api.py").write_text(CODE)
+    (repo / "api.py").write_text(CODE, encoding="utf-8")
     mem = team.add(repo, "API product responses (api.py) are frozen for a partner.", ["api.py#product"])
     assert [p for p, _ in mem.files] == ["api.py#product"]  # the part replaces the whole file the text names
-    (repo / "api.py").write_text(CODE.replace("for p in ps]", "for p in ps if p]").replace("RATE = 8", "RATE = 9"))
+    (repo / "api.py").write_text(CODE.replace("for p in ps]", "for p in ps if p]").replace("RATE = 8", "RATE = 9"), encoding="utf-8")
     assert team.changed(team.find(repo, mem.name), repo) == []  # other parts of the file changed
-    (repo / "api.py").write_text(CODE.replace('p["price_cents"]}', 'p["price_cents"], "id": 1}'))
+    (repo / "api.py").write_text(CODE.replace('p["price_cents"]}', 'p["price_cents"], "id": 1}'), encoding="utf-8")
     assert team.changed(team.find(repo, mem.name), repo) == ["`product` in api.py changed"]
-    (repo / "api.py").write_text(CODE.replace("def product(p)", "def item(p)"))
+    (repo / "api.py").write_text(CODE.replace("def product(p)", "def item(p)"), encoding="utf-8")
     assert team.changed(team.find(repo, mem.name), repo) == ["`product` is no longer in api.py"]
 
 
 def test_a_part_moved_to_another_file_is_flagged_and_a_comment_above_it_is_not(repo):
     team.init(repo)
-    (repo / "api.py").write_text(CODE)
+    (repo / "api.py").write_text(CODE, encoding="utf-8")
     mem = team.add(repo, "API product responses (api.py) are frozen for a partner.", ["api.py#product"])
-    (repo / "api.py").write_text("# Partner API, keep stable\n" + CODE)
+    (repo / "api.py").write_text("# Partner API, keep stable\n" + CODE, encoding="utf-8")
     assert team.changed(team.find(repo, mem.name), repo) == []  # a comment above it isn't part of it
     moved = CODE.split("def listing")[0]
-    (repo / "api.py").write_text(CODE.replace(moved, "from catalog import product\n\n\n"))
-    (repo / "catalog.py").write_text(moved)
+    (repo / "api.py").write_text(CODE.replace(moved, "from catalog import product\n\n\n"), encoding="utf-8")
+    (repo / "catalog.py").write_text(moved, encoding="utf-8")
     assert team.changed(team.find(repo, mem.name), repo) == ["`product` is no longer in api.py"]
 
 
@@ -565,7 +565,7 @@ def test_rewording_checks_for_secrets_and_records_who(repo):
         team.edit(repo, mem.name, "   ")
     done = team.edit(repo, mem.name, "Deploys go out on Thursdays.", by="Sam Lee")
     assert done.text == "Deploys go out on Thursdays." and done.meta["edited"].endswith("by Sam Lee")
-    assert "Thursdays" in (repo / "mnemolith.md").read_text() and "Tuesdays" not in (repo / "mnemolith.md").read_text()
+    assert "Thursdays" in (repo / "mnemolith.md").read_text(encoding="utf-8") and "Tuesdays" not in (repo / "mnemolith.md").read_text(encoding="utf-8")
 
 
 def conflict(repo, mine, theirs):
@@ -580,7 +580,7 @@ def conflict(repo, mine, theirs):
     git(repo, "checkout", "-q", main)
     path = team.folder(repo) / "memories" / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"---\nmnemolith: 1\nstatus: active\nauthor: Sam\n---\n{mine}\n")
+    path.write_text(f"---\nmnemolith: 1\nstatus: active\nauthor: Sam\n---\n{mine}\n", encoding="utf-8")
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "mine")
     assert git(repo, "merge", "theirs").returncode != 0
     return name
@@ -595,7 +595,7 @@ def test_two_people_writing_the_same_memory_file_shows_both_and_keeps_one(repo):
         team.confirm(repo, name)
     kept = team.keep(repo, name, "theirs")
     assert not team.conflicted(kept) and kept.text == "Deploys go out on Thursdays after standup."
-    assert kept.meta["author"] == "Priya" and "<<<<" not in kept.path.read_text()
+    assert kept.meta["author"] == "Priya" and "<<<<" not in kept.path.read_text(encoding="utf-8")
     assert [m.name for m in team.current(repo)] == [name]
 
 
@@ -614,7 +614,7 @@ def test_a_team_memory_too_long_for_a_personal_one_isnt_taken_back(repo, monkeyp
     team.init(repo)
     mem = team.add(repo, "Deploys go out on Tuesdays after the freeze lifts.")
     long = "Deploys go out on Tuesdays after the freeze lifts. " * 50  # 2,549 characters, written into the file by hand
-    mem.path.write_text(mem.path.read_text().replace("Deploys go out on Tuesdays after the freeze lifts.", long))
+    mem.path.write_text(mem.path.read_text(encoding="utf-8").replace("Deploys go out on Tuesdays after the freeze lifts.", long), encoding="utf-8")
     monkeypatch.setattr(server, "add_memory", lambda *a, **k: pytest.fail("nothing should be saved"))
     with pytest.raises(team.TeamError, match="too long for one personal memory"):
         team.unshare(repo, "shop", mem.name)
@@ -642,8 +642,8 @@ def test_two_team_memories_saying_the_same_thing_are_paired(repo):
 def test_a_pull_request_is_checked_against_what_it_changed(repo):
     git(repo, "init", "-q")
     team.init(repo)
-    (repo / "api.py").write_text(CODE)
-    (repo / "docs").mkdir(); (repo / "docs" / "a.md").write_text("a\n")
+    (repo / "api.py").write_text(CODE, encoding="utf-8")
+    (repo / "docs").mkdir(); (repo / "docs" / "a.md").write_text("a\n", encoding="utf-8")
     part = team.add(repo, "Product responses are frozen for a partner.", ["api.py#product"])
     whole = team.add(repo, "The API module has no side effects on import.", ["api.py"])
     docs = team.add(repo, "Docs are written in plain Markdown.", ["docs"])
@@ -651,18 +651,18 @@ def test_a_pull_request_is_checked_against_what_it_changed(repo):
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "start")
     base = git(repo, "rev-parse", "HEAD").stdout.strip()
     git(repo, "checkout", "-qb", "feature")
-    (repo / "api.py").write_text(CODE.replace("for p in ps]", "for p in ps if p]"))
+    (repo / "api.py").write_text(CODE.replace("for p in ps]", "for p in ps if p]"), encoding="utf-8")
     git(repo, "commit", "-qam", "listing skips empties")
     found = {f["name"]: f["why"] for f in team.pr_check(repo, base)}
     assert list(found) == [whole.name] and found[whole.name] == ["`api.py` changed"]  # `product` itself didn't change
-    (repo / "api.py").write_text(CODE.replace('p["price_cents"]}', 'p["price_cents"], "id": 1}'))
-    (repo / "docs" / "b.md").write_text("b\n")
+    (repo / "api.py").write_text(CODE.replace('p["price_cents"]}', 'p["price_cents"], "id": 1}'), encoding="utf-8")
+    (repo / "docs" / "b.md").write_text("b\n", encoding="utf-8")
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "more")
     assert sorted(f["name"] for f in team.pr_check(repo, base)) == sorted([part.name, whole.name, docs.name])
-    (repo / "docs" / "c.md").write_text("c\n")
+    (repo / "docs" / "c.md").write_text("c\n", encoding="utf-8")
     git(repo, "add", "docs/c.md")  # not committed yet: still counts
     assert docs.name in [f["name"] for f in team.pr_check(repo, base)]
-    (repo / "docs" / "d.md").write_text("d\n")  # not even added to git: still counts
+    (repo / "docs" / "d.md").write_text("d\n", encoding="utf-8")  # not even added to git: still counts
     team.confirm(repo, part.name); team.retire(repo, whole.name)
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "looked at the memories")
     found = team.pr_check(repo, base)
@@ -703,7 +703,7 @@ def test_each_ai_tool_drafts_with_mnemolith_held_to_a_starter_run(repo, tmp_path
     import json
     team.init(repo)
     claude = team.starter_command(repo, "claude", "/bin/claude", tmp_path / "mcp.json", limit=20)
-    server = json.loads((tmp_path / "mcp.json").read_text())["mcpServers"]["mnemolith"]
+    server = json.loads((tmp_path / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["mnemolith"]
     assert server["args"][-4:] == ["--starter", "20", "--repo", str(repo)] and "env" not in server
     assert "--allowedTools" in claude and "Bash(git log:*)" in claude
     codex = team.starter_command(repo, "codex", "/bin/codex", tmp_path / "x", limit=20)
@@ -722,35 +722,35 @@ def test_cursors_config_is_put_back_exactly_as_it_was(repo, tmp_path, monkeypatc
     monkeypatch.setattr(connect, "cursor_config", lambda: config)
     team.init(repo)
     with team.CursorServer(repo):  # no config before: none after
-        assert "--starter" in config.read_text()
+        assert "--starter" in config.read_text(encoding="utf-8")
     assert not config.exists()
     original = b'{\n  "mcpServers": {"other": {"command": "x"}, "mnemolith": {"command": "old"}}\n}  \n'
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_bytes(original)
     try:
         with team.CursorServer(repo):
-            data = json.loads(config.read_text())
+            data = json.loads(config.read_text(encoding="utf-8"))
             assert "--starter" in data["mcpServers"]["mnemolith"]["args"] and data["mcpServers"]["other"]
             raise KeyboardInterrupt  # stopped half way
     except KeyboardInterrupt:
         pass
     assert config.read_bytes() == original
-    config.write_text("{not json")
+    config.write_text("{not json", encoding="utf-8")
     with pytest.raises(team.TeamError):
         with team.CursorServer(repo):
             pass
-    assert config.read_text() == "{not json"
+    assert config.read_text(encoding="utf-8") == "{not json"
 
 
 def test_files_a_drafting_run_shouldnt_have_touched_are_reported(repo):
     git(repo, "init", "-q")
     team.init(repo)
-    (repo / "app.py").write_text("x = 1\n")
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "start")
     before = team.git_state(repo)
     team.add(repo, "Deploys go out on Tuesdays.")
     assert team.outside_changes(repo, before) == []
-    (repo / "app.py").write_text("x = 2\n")
+    (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
     assert team.outside_changes(repo, before) == ["app.py"]
 
 
@@ -771,7 +771,7 @@ def test_serve_takes_the_starter_settings_on_its_command_line(monkeypatch):
                     reason="the stand-in tools are #!/bin/sh scripts made runnable with chmod, which Windows can't run")
 def test_a_tool_that_doesnt_start_isnt_offered(monkeypatch, tmp_path):
     good, bad = tmp_path / "claude", tmp_path / "codex"
-    good.write_text("#!/bin/sh\necho 1.0\n"); bad.write_text("#!/bin/sh\nexit 1\n")
+    good.write_text("#!/bin/sh\necho 1.0\n", encoding="utf-8"); bad.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     good.chmod(0o755); bad.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     assert [t[0] for t in team.starter_tools()] == ["claude"] and team.BROKEN == []  # Codex isn't offered unasked
@@ -798,17 +798,17 @@ def mender_on(repo, monkeypatch):
     monkeypatch.setattr(server, "db", lambda store=FakeDB(): store)
     git(repo, "init", "-q")
     team.init(repo)
-    (repo / "tax.py").write_text("# tax settings\nRATE = 8  # percent\nROUNDING = 'half-up'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 8  # percent\nROUNDING = 'half-up'\n", encoding="utf-8")
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "start")
     return mender
 
 
 def test_mender_drafts_the_new_value_for_a_team_memory_from_git_history(repo, mender_on):
-    (repo / "tax.py").write_text("# tax settings\nRATE = 18  # percent\nROUNDING = 'half-up'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 18  # percent\nROUNDING = 'half-up'\n", encoding="utf-8")
     git(repo, "commit", "-qam", "rate 18")
     mem = team.add(repo, "The tax RATE is 18 percent, set in tax.py.", ["tax.py"])
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "memory")
-    (repo / "tax.py").write_text("# tax settings\nRATE = 21  # percent\nROUNDING = 'half-up'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 21  # percent\nROUNDING = 'half-up'\n", encoding="utf-8")
     git(repo, "commit", "-qam", "new rate")
     drafts = mender_on.refresh_team("shop", repo)
     draft = drafts[mem.id]
@@ -824,7 +824,7 @@ def test_mender_drafts_the_new_value_for_a_team_memory_from_git_history(repo, me
 def test_an_unrelated_change_gets_a_still_true_draft(repo, mender_on):
     mem = team.add(repo, "The tax RATE is 8 percent, set in tax.py.", ["tax.py"])
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "memory")
-    (repo / "tax.py").write_text("# tax settings, reviewed\nRATE = 8  # percent\nROUNDING = 'half-up'\n")
+    (repo / "tax.py").write_text("# tax settings, reviewed\nRATE = 8  # percent\nROUNDING = 'half-up'\n", encoding="utf-8")
     draft = mender_on.refresh_team("shop", repo)[mem.id]
     assert draft["kind"] == "confirm"
     mender_on.approve_team("shop", mem.id, repo)
@@ -834,7 +834,7 @@ def test_an_unrelated_change_gets_a_still_true_draft(repo, mender_on):
 def test_an_ai_draft_for_a_team_memory_is_checked_and_can_be_dismissed(repo, mender_on):
     mem = team.add(repo, "Rounding is half-up (tax.py).", ["tax.py"])
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "memory")
-    (repo / "tax.py").write_text("# tax settings\nRATE = 8  # percent\nROUNDING = 'banker'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 8  # percent\nROUNDING = 'banker'\n", encoding="utf-8")
     git(repo, "commit", "-qam", "banker's rounding")
     listed = mender_on.describe_team_stale("shop", repo)
     assert mem.id in listed and "ROUNDING = 'banker'" in listed
@@ -851,17 +851,17 @@ def test_an_ai_draft_for_a_team_memory_is_checked_and_can_be_dismissed(repo, men
 def test_a_draft_goes_stale_when_the_files_change_again(repo, mender_on):
     mem = team.add(repo, "The tax RATE is 8 percent, set in tax.py.", ["tax.py"])
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "memory")
-    (repo / "tax.py").write_text("# tax settings\nRATE = 9  # percent\nROUNDING = 'half-up'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 9  # percent\nROUNDING = 'half-up'\n", encoding="utf-8")
     git(repo, "commit", "-qam", "9")
     mender_on.propose_team("shop", mem.id, "The tax RATE is 9 percent, set in tax.py.", "", False, "claude", repo)
-    (repo / "tax.py").write_text("# tax settings\nRATE = 10  # percent\nROUNDING = 'half-up'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 10  # percent\nROUNDING = 'half-up'\n", encoding="utf-8")
     with pytest.raises(mender_on.Refused, match="changed again"):
         mender_on.approve_team("shop", mem.id, repo)
 
 
 def test_mender_stays_out_of_team_memory_when_off_or_not_joined(repo, mender_on, monkeypatch):
     mem = team.add(repo, "The tax RATE is 8 percent, set in tax.py.", ["tax.py"])
-    (repo / "tax.py").write_text("RATE = 9\n")
+    (repo / "tax.py").write_text("RATE = 9\n", encoding="utf-8")
     monkeypatch.setattr(mender_on, "enabled", lambda: False)
     assert mender_on.refresh_team("shop", repo) == {}
     monkeypatch.setattr(mender_on, "enabled", lambda: True)
@@ -871,7 +871,7 @@ def test_mender_stays_out_of_team_memory_when_off_or_not_joined(repo, mender_on,
 
 def test_mender_never_drafts_a_team_memory_that_would_put_a_key_in_the_repo(repo, mender_on, monkeypatch):
     team.add(repo, "Tax is 8 percent.", files=["tax.py"])
-    (repo / "tax.py").write_text("# tax settings\nRATE = 9  # percent\nROUNDING = 'half-up'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 9  # percent\nROUNDING = 'half-up'\n", encoding="utf-8")
     leaked = "Tax uses " + "ghp" + "_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     drafted = {"text": leaked}
     monkeypatch.setattr(mender_on, "draft_with_rules", lambda memory, root: {
@@ -908,13 +908,13 @@ def test_a_killed_drafting_run_has_cursors_config_put_back_by_the_next_command(r
     for sig, old in run._signals.items():
         import signal
         signal.signal(getattr(signal, sig), old)
-    assert "--starter" in cfg.read_text()
+    assert "--starter" in cfg.read_text(encoding="utf-8")
     backup = config.HOME / team.CURSOR_BACKUP
-    saved = json.loads(backup.read_text())
+    saved = json.loads(backup.read_text(encoding="utf-8"))
     done = subprocess.Popen([sys.executable, "-c", "pass"])
     done.wait()
     saved["pid"] = done.pid  # a process that has finished
-    backup.write_text(json.dumps(saved))
+    backup.write_text(json.dumps(saved), encoding="utf-8")
     assert team.restore_cursor_config() and cfg.read_bytes() == original and not backup.exists()
     assert not team.restore_cursor_config()  # nothing left to do
 
@@ -923,26 +923,32 @@ def test_a_drafting_run_still_going_is_left_alone(repo, tmp_path, monkeypatch):
     from mnemolith import connect
     cfg = tmp_path / "cursor" / "mcp.json"
     monkeypatch.setattr(connect, "cursor_config", lambda: cfg)
+    import subprocess
     team.init(repo)
     with team.CursorServer(repo):
         backup = config.HOME / team.CURSOR_BACKUP
-        saved = json.loads(backup.read_text())
-        saved["pid"] = 1  # alive (and not ours)
-        backup.write_text(json.dumps(saved))
-        assert not team.restore_cursor_config() and "--starter" in cfg.read_text()
+        saved = json.loads(backup.read_text(encoding="utf-8"))
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])  # alive, and not ours
+        try:
+            saved["pid"] = other.pid
+            backup.write_text(json.dumps(saved), encoding="utf-8")
+            assert not team.restore_cursor_config() and "--starter" in cfg.read_text(encoding="utf-8")
+        finally:
+            other.kill()
+            other.wait()
     assert not cfg.exists() and not backup.exists()
 
 
 def test_an_out_of_date_ai_draft_gives_way_to_a_fresh_rules_draft(repo, mender_on):
-    (repo / "tax.py").write_text("# tax settings\nRATE = 18  # percent\nROUNDING = 'half-up'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 18  # percent\nROUNDING = 'half-up'\n", encoding="utf-8")
     git(repo, "commit", "-qam", "rate 18")
     mem = team.add(repo, "The tax RATE is 18 percent, set in tax.py.", ["tax.py"])
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "memory")
-    (repo / "tax.py").write_text("# tax settings\nRATE = 18  # percent\nROUNDING = 'half-even'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 18  # percent\nROUNDING = 'half-even'\n", encoding="utf-8")
     git(repo, "commit", "-qam", "rounding")
     assert "Draft saved" in mender_on.propose_team("shop", mem.id, "", "Only rounding changed.", True, "claude-code", repo)
     assert mender_on.refresh_team("shop", repo)[mem.id]["by"] == "claude-code"  # files unchanged since: it stays
-    (repo / "tax.py").write_text("# tax settings\nRATE = 21  # percent\nROUNDING = 'half-even'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 21  # percent\nROUNDING = 'half-even'\n", encoding="utf-8")
     git(repo, "commit", "-qam", "new rate")
     fresh = mender_on.refresh_team("shop", repo)[mem.id]
     assert fresh["by"] == "rules" and "21 percent" in fresh["text"]
@@ -951,11 +957,11 @@ def test_an_out_of_date_ai_draft_gives_way_to_a_fresh_rules_draft(repo, mender_o
 def test_an_out_of_date_ai_draft_stays_when_the_rules_cant_help(repo, mender_on):
     mem = team.add(repo, "ROUNDING in tax.py is half-up.", ["tax.py"])
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "memory")
-    (repo / "tax.py").write_text("# tax settings\nRATE = 8  # percent\nROUNDING = 'half-even'\n")
+    (repo / "tax.py").write_text("# tax settings\nRATE = 8  # percent\nROUNDING = 'half-even'\n", encoding="utf-8")
     git(repo, "commit", "-qam", "rounding")
     mender_on.propose_team("shop", mem.id, "ROUNDING in tax.py is half-even.", "ROUNDING changed.", False,
                            "claude-code", repo)
-    (repo / "tax.py").write_text("# tax settings\nRATE = 8  # percent\n")  # the line is gone: a call for a person
+    (repo / "tax.py").write_text("# tax settings\nRATE = 8  # percent\n", encoding="utf-8")  # the line is gone: a call for a person
     git(repo, "commit", "-qam", "no rounding setting")
     kept = mender_on.refresh_team("shop", repo).get(mem.id)
     assert kept and kept["by"] == "claude-code" and mender_on.drifted(kept, repo)
@@ -1005,15 +1011,15 @@ def test_team_memory_has_the_same_length_limit_as_a_personal_one(repo):
 def test_a_hand_written_long_team_memory_is_cut_visibly(repo):
     team.init(repo)
     mem = team.add(repo, "The tax rate is 8 percent.", ["tax.py"])
-    raw = mem.path.read_text()
-    mem.path.write_text(raw.replace("The tax rate is 8 percent.", "x " * 1500))  # someone edited the file by hand
+    raw = mem.path.read_text(encoding="utf-8")
+    mem.path.write_text(raw.replace("The tax rate is 8 percent.", "x " * 1500), encoding="utf-8")  # someone edited the file by hand
     shown = team.find(repo, mem.name).one_line
     assert len(shown) < 2100 and shown.endswith(f"(cut: the full text is in {mem.name}.md)")
 
 
 def test_the_pull_request_description_sets_up_or_lists_what_this_branch_adds(repo):
     git(repo, "init", "-q", "-b", "main")
-    (repo / "tax.py").write_text("RATE = 8\n")
+    (repo / "tax.py").write_text("RATE = 8\n", encoding="utf-8")
     team.init(repo)
     team.add(repo, "The tax rate is 8 percent.", ["tax.py"])
     first = team.pr_description(repo)  # nothing to compare with: everything is new
@@ -1032,7 +1038,7 @@ PART = "def product(p):\n    return p * 1.25\n\n\ndef other(x):\n    return x + 
 def test_a_part_link_follows_a_renamed_file_when_the_memory_is_confirmed(repo):
     git(repo, "init", "-q")
     team.init(repo)
-    (repo / "a.py").write_text(PART)
+    (repo / "a.py").write_text(PART, encoding="utf-8")
     mem = team.add(repo, "product adds a markup.", ["a.py#product"])
     (repo / "a.py").rename(repo / "b.py")
     assert team.changed(team.find(repo, mem.name), repo) == ["a.py moved to b.py"]
@@ -1043,11 +1049,11 @@ def test_a_part_link_follows_a_renamed_file_when_the_memory_is_confirmed(repo):
 def test_confirming_a_team_memory_whose_part_is_gone_is_refused_and_the_file_is_unchanged(repo):
     git(repo, "init", "-q")
     team.init(repo)
-    (repo / "a.py").write_text(PART)
+    (repo / "a.py").write_text(PART, encoding="utf-8")
     mem = team.add(repo, "product adds a markup.", ["a.py#product"])
     path = team.folder(repo) / "memories" / f"{mem.name}.md"
-    (repo / "a.py").write_text("def other(x):\n    return x + 1\n")
-    before = path.read_text()
+    (repo / "a.py").write_text("def other(x):\n    return x + 1\n", encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
     with pytest.raises(team.TeamError, match="no longer exists"):
         team.confirm(repo, mem.name)
-    assert path.read_text() == before
+    assert path.read_text(encoding="utf-8") == before

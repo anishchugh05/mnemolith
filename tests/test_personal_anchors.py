@@ -28,7 +28,7 @@ def repo(tmp_path, monkeypatch):
     git(root, "init", "-q")
     git(root, "config", "user.email", "t@example.com")
     git(root, "config", "user.name", "t")
-    (root / "a.py").write_text(A)
+    (root / "a.py").write_text(A, encoding="utf-8")
     git(root, "add", ".")
     git(root, "commit", "-qm", "one")
     return root
@@ -84,7 +84,7 @@ def test_a_whole_file_link_keeps_its_old_format_and_goes_stale_only_on_an_edit(e
     add(engine, repo, "a.py has product", ["a.py"])
     assert engine["m1"]["files"] == f"a.py@{server.blob_hash(repo / 'a.py')}"
     assert server.check_staleness("shop", repo) == [] and engine["m1"]["status"] == "active"
-    (repo / "a.py").write_text(A + "\n")
+    (repo / "a.py").write_text(A + "\n", encoding="utf-8")
     assert stale(engine, repo) == ("stale", "a.py changed since this was saved")
 
 
@@ -94,9 +94,9 @@ def test_a_part_link_ignores_edits_elsewhere_in_the_file_but_not_to_the_part(eng
     add(engine, repo, "product adds a markup", ["a.py#product"])
     link, part_hash = engine["m1"]["files"].rsplit("@", 1)
     assert link == "a.py#product" and len(part_hash) == 12
-    (repo / "a.py").write_text(A.replace("x + 1", "x + 2"))
+    (repo / "a.py").write_text(A.replace("x + 1", "x + 2"), encoding="utf-8")
     assert server.check_staleness("shop", repo) == [] and engine["m1"]["status"] == "active"
-    (repo / "a.py").write_text(A.replace("p * 1.25", "p * 1.5"))
+    (repo / "a.py").write_text(A.replace("p * 1.25", "p * 1.5"), encoding="utf-8")
     status, reason = stale(engine, repo)
     assert status == "stale" and reason == "`product` in a.py changed since this was saved"
     assert reason.endswith(server.FILE_CHANGE)
@@ -104,7 +104,7 @@ def test_a_part_link_ignores_edits_elsewhere_in_the_file_but_not_to_the_part(eng
 
 def test_a_part_that_was_removed_is_reported_by_name(engine, repo):
     add(engine, repo, "product adds a markup", ["a.py#product"])
-    (repo / "a.py").write_text("def other(x):\n    return x + 1\n")
+    (repo / "a.py").write_text("def other(x):\n    return x + 1\n", encoding="utf-8")
     assert stale(engine, repo) == ("stale", "`product` is no longer in a.py since this was saved")
 
 
@@ -122,7 +122,7 @@ def test_a_moved_file_is_followed_and_confirm_relinks_it(engine, repo):
 
 def test_a_moved_file_is_followed_even_when_its_name_is_not_unique(engine, repo):
     (repo / "sub").mkdir()
-    (repo / "sub" / "a.py").write_text("something else entirely\n")
+    (repo / "sub" / "a.py").write_text("something else entirely\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "two")
     add(engine, repo, "a.py has product", ["a.py"])
@@ -163,7 +163,7 @@ def test_promote_keeps_a_part_link_as_a_team_part_link_and_unshare_brings_it_bac
 
 def test_mender_finds_the_old_part_in_git_history_and_drafts_the_swap(engine, repo, mender_on):
     add(engine, repo, "product multiplies by 1.25", ["a.py#product"])
-    (repo / "a.py").write_text(A.replace("p * 1.25", "p * 1.5"))
+    (repo / "a.py").write_text(A.replace("p * 1.25", "p * 1.5"), encoding="utf-8")
     git(repo, "commit", "-qam", "three")
     server.check_staleness("shop", repo)
     draft = mender.refresh("shop", repo)["m1"]
@@ -172,9 +172,9 @@ def test_mender_finds_the_old_part_in_git_history_and_drafts_the_swap(engine, re
 
 
 def test_mender_leaves_a_part_saved_from_an_uncommitted_version_for_a_decision(engine, repo, mender_on, monkeypatch):
-    (repo / "a.py").write_text(A.replace("p * 1.25", "p * 1.05"))  # saved before it was ever committed
+    (repo / "a.py").write_text(A.replace("p * 1.25", "p * 1.05"), encoding="utf-8")  # saved before it was ever committed
     add(engine, repo, "product multiplies by 1.05", ["a.py#product"])
-    (repo / "a.py").write_text(A.replace("p * 1.25", "p * 1.06"))
+    (repo / "a.py").write_text(A.replace("p * 1.25", "p * 1.06"), encoding="utf-8")
     server.check_staleness("shop", repo)
     assert mender.refresh("shop", repo) == {}
     monkeypatch.setattr(mender, "describe_team_stale", lambda *a: "")
@@ -209,7 +209,7 @@ def test_a_rename_that_also_edits_the_part_is_not_followed_and_confirm_is_refuse
     add(engine, repo, "product adds a markup", ["a.py#product"])
     before = engine["m1"]["files"]
     git(repo, "mv", "a.py", "b.py")
-    (repo / "b.py").write_text(A.replace("1.25", "1.5"))
+    (repo / "b.py").write_text(A.replace("1.25", "1.5"), encoding="utf-8")
     assert stale(engine, repo) == ("stale", "a.py was deleted since this was saved")
     with pytest.raises(server.LinkGone):
         server.confirm("m1", repo)
@@ -225,7 +225,7 @@ GONE_PART = ("m1 depends on `product` in a.py, which no longer exists. Nothing c
 def test_confirm_is_refused_when_the_part_is_gone_from_a_file_that_still_exists(engine, repo):
     add(engine, repo, "product adds a markup", ["a.py#product"])
     before = engine["m1"]["files"]
-    (repo / "a.py").write_text("def other(x):\n    return x + 1\n")
+    (repo / "a.py").write_text("def other(x):\n    return x + 1\n", encoding="utf-8")
     assert stale(engine, repo)[0] == "stale"
     with pytest.raises(server.LinkGone) as e:
         server.confirm("m1", repo)
@@ -247,7 +247,7 @@ def test_the_confirm_tool_returns_the_refusal_and_the_dashboard_gives_a_409_with
     from mnemolith import ui
     add(engine, repo, "product adds a markup", ["a.py#product"])
     before = engine["m1"]["files"]
-    (repo / "a.py").write_text("def other(x):\n    return x + 1\n")
+    (repo / "a.py").write_text("def other(x):\n    return x + 1\n", encoding="utf-8")
     stale(engine, repo)
     monkeypatch.setattr(server, "repo_root", lambda: repo)
     monkeypatch.setattr(server, "_in_project", lambda m: True)
@@ -262,8 +262,8 @@ def test_the_confirm_tool_returns_the_refusal_and_the_dashboard_gives_a_409_with
 # m. several candidates for a renamed part: the one with the identical part wins
 
 def test_a_renamed_part_picks_the_file_whose_part_is_identical(engine, repo):
-    (repo / "c.py").write_text(A.replace("1.25", "9"))  # same suffix, an edited product
-    (repo / "aa.py").write_text(A.replace("1.25", "8"))
+    (repo / "c.py").write_text(A.replace("1.25", "9"), encoding="utf-8")  # same suffix, an edited product
+    (repo / "aa.py").write_text(A.replace("1.25", "8"), encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "two")
     add(engine, repo, "product adds a markup", ["a.py#product"])
@@ -279,7 +279,7 @@ def test_a_renamed_part_picks_the_file_whose_part_is_identical(engine, repo):
 def test_mender_still_true_is_refused_when_a_part_is_gone_and_nothing_is_written(engine, repo, mender_on,
                                                                               monkeypatch, text):
     add(engine, repo, "product adds a markup", ["a.py#product"])
-    (repo / "a.py").write_text("def other(x):\n    return x + 1\n")
+    (repo / "a.py").write_text("def other(x):\n    return x + 1\n", encoding="utf-8")
     assert stale(engine, repo)[0] == "stale"
     draft = {"kind": "confirm", "files": ["a.py#product"], "text": "product adds a markup", "by": "rules"}
     monkeypatch.setattr(mender, "load_drafts", lambda p: {"m1": draft})
@@ -301,7 +301,7 @@ def test_mender_still_true_is_refused_when_a_part_is_gone_and_nothing_is_written
 def test_mender_reworded_approval_is_refused_when_a_part_is_gone_and_nothing_is_stored(engine, repo, mender_on,
                                                                                     monkeypatch):
     add(engine, repo, "product adds a markup", ["a.py#product"])
-    (repo / "a.py").write_text("def other(x):\n    return x + 1\n")
+    (repo / "a.py").write_text("def other(x):\n    return x + 1\n", encoding="utf-8")
     assert stale(engine, repo)[0] == "stale"
     draft = {"kind": "replace", "files": ["a.py#product"], "text": "product adds a bigger markup", "by": "rules"}
     monkeypatch.setattr(mender, "load_drafts", lambda p: {"m1": draft})
@@ -326,7 +326,7 @@ def test_mender_reworded_approval_is_refused_when_a_part_is_gone_and_nothing_is_
 def test_a_repeated_moved_part_search_does_not_search_again_until_a_file_changes(engine, repo, monkeypatch):
     add(engine, repo, "product adds a markup", ["a.py#product"])
     link, saved = engine["m1"]["files"].rsplit("@", 1)
-    (repo / "c.py").write_text(A.replace("1.25", "9"))  # a candidate with an edited product
+    (repo / "c.py").write_text(A.replace("1.25", "9"), encoding="utf-8")  # a candidate with an edited product
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "two")
     git(repo, "rm", "-q", "a.py")  # the link's file is gone and no file has the part
@@ -344,12 +344,12 @@ def test_a_repeated_moved_part_search_does_not_search_again_until_a_file_changes
     assert team.moved_to(repo, link, saved) is None and team.moved_to(repo, link, saved) is None
     assert len(reads) == first  # repeats cost stats only: no file is read again
     # a candidate file changes: searched again (still not found)
-    (repo / "c.py").write_text(A.replace("1.25", "77"))  # a different size, so no clock resolution matters
+    (repo / "c.py").write_text(A.replace("1.25", "77"), encoding="utf-8")  # a different size, so no clock resolution matters
     assert team.moved_to(repo, link, saved) is None
     assert len(reads) > first
     # a new file with the part appears: searched again and found
     again = len(reads)
-    (repo / "d.py").write_text(A)
+    (repo / "d.py").write_text(A, encoding="utf-8")
     assert team.moved_to(repo, link, saved) == "d.py#product"
     assert len(reads) > again
 
@@ -364,7 +364,7 @@ def test_a_found_moved_part_is_reused_without_a_search_and_researched_after_it_c
     monkeypatch.setattr(team.subprocess, "run", lambda *a, **k: calls.append(a) or real_run(*a, **k))
     assert team.moved_to(repo, link, saved) == "b.py#product"
     assert calls == []  # no file listing, no search: only b.py's part hash is checked
-    (repo / "b.py").write_text(A.replace("1.25", "2"))  # the found file's part changed
-    (repo / "e.py").write_text(A)
+    (repo / "b.py").write_text(A.replace("1.25", "2"), encoding="utf-8")  # the found file's part changed
+    (repo / "e.py").write_text(A, encoding="utf-8")
     assert team.moved_to(repo, link, saved) == "e.py#product"
     assert calls != []

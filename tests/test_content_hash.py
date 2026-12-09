@@ -197,7 +197,7 @@ def saved_by_head(path: Path) -> str:
 
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True, encoding="utf-8").stdout
 
 
 def git_repo(root: Path) -> None:
@@ -505,7 +505,7 @@ def test_new_links_get_the_content_hash_and_a_re_save_doesnt_flag(home, engine):
 
 def test_an_old_byte_hash_link_isnt_flagged_by_the_upgrade_and_is_re_saved_with_its_content_hash(home, engine):
     docx(home / "plan.docx")
-    (home / "notes.md").write_text("notes\n")
+    (home / "notes.md").write_text("notes\n", encoding="utf-8")
     files = f"plan.docx@{saved_by_head(home / 'plan.docx')},notes.md@{saved_by_head(home / 'notes.md')},loose.txt"
     engine["m1"] = {"status": "active", "text": "The plan is in plan.docx", "files": files}
     assert server.check_staleness("p", home) == [] and engine["m1"]["status"] == "active"
@@ -530,10 +530,10 @@ def test_two_old_links_of_one_memory_are_upgraded_in_one_go(home, engine):
 
 def test_no_upgrade_for_a_memory_going_stale_and_the_unchanged_document_isnt_blamed(home, engine):
     docx(home / "plan.docx")
-    (home / "notes.md").write_text("notes\n")
+    (home / "notes.md").write_text("notes\n", encoding="utf-8")
     files = f"plan.docx@{saved_by_head(home / 'plan.docx')},notes.md@{saved_by_head(home / 'notes.md')}"
     engine["m1"] = {"status": "active", "text": "t", "files": files}
-    (home / "notes.md").write_text("other notes\n")
+    (home / "notes.md").write_text("other notes\n", encoding="utf-8")
     assert server.check_staleness("p", home)
     assert engine["m1"]["reason"] == f"notes.md changed {server.FILE_CHANGE}" and engine["m1"]["files"] == files
 
@@ -622,7 +622,7 @@ def test_team_links_get_the_content_fingerprint_and_a_re_save_doesnt_flag(home):
     mem = team.add(home, "The plan is in plan.docx.", files=["plan.docx"], index=False)
     ((path, fp),) = mem.files
     assert path == "plan.docx" and team.FINGERPRINT.match(fp) and fp.startswith("c1-") and len(fp) == 15
-    assert f"  - plan.docx@{fp}" in mem.path.read_text()
+    assert f"  - plan.docx@{fp}" in mem.path.read_text(encoding="utf-8")
     assert team.find(home, mem.name).files == [("plan.docx", fp)]  # read back from the file
     docx(home / "plan.docx", saved_by_word=True)
     assert team.changed(team.find(home, mem.name), home) == []
@@ -635,7 +635,7 @@ def test_an_old_team_fingerprint_is_compared_by_bytes_and_the_file_is_never_rewr
     docx(home / "plan.docx")
     old = team.fingerprint(home / "plan.docx")
     path = team.folder(home) / "memories" / "plan.md"
-    path.write_text(f"---\nmnemolith: 1\nstatus: active\nfiles:\n  - plan.docx@{old}\n---\nThe plan is in plan.docx.\n")
+    path.write_text(f"---\nmnemolith: 1\nstatus: active\nfiles:\n  - plan.docx@{old}\n---\nThe plan is in plan.docx.\n", encoding="utf-8")
     raw = path.read_bytes()
     assert team.changed(team.find(home, "plan"), home) == []  # the upgrade alone flags nothing
     assert path.read_bytes() == raw
@@ -716,12 +716,12 @@ def test_mender_drafts_for_a_team_memory_whose_document_was_only_saved_again(hom
     git_repo(home)
     team_repo(home)
     docx(home / "plan.docx")
-    (home / "notes.md").write_text("owner: sam\nfoo\n")
+    (home / "notes.md").write_text("owner: sam\nfoo\n", encoding="utf-8")
     mem = team.add(home, "The plan is in plan.docx, owned by sam.", files=["plan.docx", "notes.md"], index=False)
     git(home, "add", ".")
     git(home, "commit", "-qm", "plan")
     docx(home / "plan.docx", saved_by_word=True)  # saved again, not committed: the rules must see it unchanged
-    (home / "notes.md").write_text("owner: sam\nbar\n")
+    (home / "notes.md").write_text("owner: sam\nbar\n", encoding="utf-8")
     mem = team.find(home, mem.name)
     assert team.changed(mem, home) == ["notes.md changed"]
     draft = mender.draft_with_rules(mender.team_as_memory(home, mem), home)
@@ -942,7 +942,7 @@ def test_a_tracked_document_moved_and_saved_again_is_found_by_mender(home):  # f
 
 def test_the_dashboard_shows_an_unchanged_old_hash_document_as_unchanged(home, monkeypatch):  # finding 6: ui like=
     docx(home / "plan.docx")
-    (home / "notes.md").write_text("new\n")
+    (home / "notes.md").write_text("new\n", encoding="utf-8")
     old = server.blob_hash(home / "plan.docx")
     m = {"id": "m1", "text": "t", "status": "stale", "source": "x", "created_at": "1",
          "files": f"plan.docx@{old},notes.md@{'0' * 40}", "project": "p"}

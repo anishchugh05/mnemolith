@@ -165,7 +165,7 @@ def test_dot_git_is_found_as_a_folder_or_a_file_and_not_in_a_plain_folder(tmp_pa
     assert gitutil.dot_git(repo / "src") == repo
     worktree = tmp_path / "worktree"
     (worktree / "deep").mkdir(parents=True)
-    (worktree / ".git").write_text("gitdir: /somewhere/else/.git/worktrees/w\n")  # worktrees and submodules
+    (worktree / ".git").write_text("gitdir: /somewhere/else/.git/worktrees/w\n", encoding="utf-8")  # worktrees and submodules
     assert gitutil.dot_git(worktree / "deep") == worktree
 
 
@@ -191,7 +191,7 @@ def test_a_mac_with_developer_tools_installed_uses_apples_git(tmp_path, monkeypa
               "developer dir": tmp_path / "Beta.app" / "Contents" / "Developer",
               "xcode-select choice": tmp_path / "chosen"}[where]
     (folder / "usr" / "bin").mkdir(parents=True)
-    (folder / "usr" / "bin" / "git").write_text("")
+    (folder / "usr" / "bin" / "git").write_text("", encoding="utf-8")
     if where == "developer dir":
         monkeypatch.setenv("DEVELOPER_DIR", str(tmp_path / "Beta.app"))
     if where == "xcode-select choice":
@@ -208,7 +208,7 @@ def test_an_xcode_select_choice_without_git_wins_over_installed_command_line_too
     mac_without_developer_tools(monkeypatch, tmp_path)
     clt = tmp_path / "no-clt"
     (clt / "usr" / "bin").mkdir(parents=True)
-    (clt / "usr" / "bin" / "git").write_text("")
+    (clt / "usr" / "bin" / "git").write_text("", encoding="utf-8")
     chosen = tmp_path / "chosen-without-git"
     chosen.mkdir()
     link = tmp_path / "xcode_select_link"
@@ -272,9 +272,9 @@ def standin(tmp_path, monkeypatch):
 def make_folder(base: Path, with_dot_git: bool) -> Path:
     root = base / "notes"
     (root / "docs").mkdir(parents=True)
-    (root / "readme.md").write_text("# Notes\n\n## Deploy\n\nThe deploy key lives in the vault.\n")
-    (root / "docs" / "plan.txt").write_text("Ship in March.\n")
-    (root / "budget.txt").write_text("Q1: 10\n")
+    (root / "readme.md").write_text("# Notes\n\n## Deploy\n\nThe deploy key lives in the vault.\n", encoding="utf-8")
+    (root / "docs" / "plan.txt").write_text("Ship in March.\n", encoding="utf-8")
+    (root / "budget.txt").write_text("Q1: 10\n", encoding="utf-8")
     if with_dot_git:
         (root / ".git").mkdir()
     return root
@@ -292,7 +292,7 @@ def use_the_folder_end_to_end(root: Path, e: Engine, monkeypatch):
     assert "m1" in said, said
     server.remember("The budget is in budget.txt.", files=["budget.txt"])
     assert server.recall("how do we deploy")  # runs the stale check and Mender first
-    (root / "docs" / "plan.txt").write_text("Ship in April.\n")  # stale
+    (root / "docs" / "plan.txt").write_text("Ship in April.\n", encoding="utf-8")  # stale
     (root / "budget.txt").rename(root / "docs" / "budget-moved.txt")  # moved: found by its contents
     server.check_stale()
     server.recall("deploy")
@@ -330,9 +330,9 @@ def test_a_joined_team_memory_is_off_when_git_cant_be_used_and_says_so_once(tmp_
     root = make_folder(tmp_path, with_dot_git=True)
     memories = team.folder(root) / "memories"
     memories.mkdir(parents=True)
-    (memories / "deploy.md").write_text("---\nmnemolith: 1\nstatus: active\n---\nDeploys go out on Fridays.\n")
+    (memories / "deploy.md").write_text("---\nmnemolith: 1\nstatus: active\n---\nDeploys go out on Fridays.\n", encoding="utf-8")
     config.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    config.SETTINGS_FILE.write_text(json.dumps({"team": [str(root.resolve())]}))
+    config.SETTINGS_FILE.write_text(json.dumps({"team": [str(root.resolve())]}), encoding="utf-8")
     assert str(root.resolve()) in config.team_repos()  # joined, and the team folder is there
     monkeypatch.chdir(root)
     monkeypatch.setenv("MNEMOLITH_REPO", str(root))
@@ -398,9 +398,9 @@ def test_importing_the_server_in_a_plain_folder_runs_no_git(tmp_path):
               "print('team', server.TEAM_ON, 'root', server.repo_root())\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MNEMOLITH_", "MEMORY_", "AETHER_", "GIT_"))}
     env.update(MNEMOLITH_HOME=str(tmp_path / "home"), MNEMOLITH_REPO=str(root), MNEMOLITH_EMBEDDER="fake",
-               PYTHONPATH=str(ROOT))
+               PYTHONPATH=str(ROOT), PYTHONIOENCODING="utf-8")  # the child writes what it is read as
     out = subprocess.run([sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True,
-                         timeout=120)
+                         timeout=120, encoding="utf-8")
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.strip() == f"team False root {root}"
 
@@ -408,22 +408,19 @@ def test_importing_the_server_in_a_plain_folder_runs_no_git(tmp_path):
 # ---------- a real repo with usable git still uses git ----------
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git installed")
-@pytest.mark.xfail(sys.platform == "win32", reason="Windows: personal blob hashes use raw CRLF bytes but git stores LF "
-                   "(autocrlf); product bug, separate task", strict=False)
 def test_a_real_git_repo_still_uses_git_for_team_memory_and_mender(tmp_path, git_calls):
+    if not gitutil.usable():  # before any git runs: on a Mac with only Apple's shim, running it shows the dialog
+        pytest.skip("git isn't usable here (a Mac's git shim without developer tools)")
     root = tmp_path / "shop"
     (root / "src").mkdir(parents=True)
     run = lambda *a: subprocess.check_call(["git", *a], cwd=root, stdout=subprocess.DEVNULL)  # noqa: E731
     run("init", "-q")
     run("config", "user.name", "Pat Example")
     run("config", "user.email", "pat@example.com")
-    (root / "src" / "app.py").write_text("RATE = 1\n")
+    (root / "src" / "app.py").write_text("RATE = 1\n", encoding="utf-8")
     run("add", ".")
     run("commit", "-qm", "first")
     blob = server.blob_hash(root / "src" / "app.py")
-    if sys.platform == "darwin" and Path(os.path.realpath(shutil.which("git"))).as_posix() == "/usr/bin/git" \
-            and not gitutil.usable():
-        pytest.skip("this Mac's git is Apple's shim without developer tools")
     git_calls.clear()
     assert server.git_top_of(root / "src").resolve() == root.resolve()
     assert team._git_list(root) == ["src/app.py"]  # team memory's file list

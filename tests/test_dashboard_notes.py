@@ -178,14 +178,14 @@ def budget(tmp_path, monkeypatch):
     root = tmp_path / "budget"
     (root / "docs").mkdir(parents=True)
     (root / "src").mkdir()
-    (root / "README.md").write_text(README)
-    (root / "src" / "app.py").write_text(APP)
+    (root / "README.md").write_text(README, encoding="utf-8")
+    (root / "src" / "app.py").write_text(APP, encoding="utf-8")
     (root / "docs" / "Plan 2027.docx").write_bytes(b"PK\x03\x04 not really a document")
     (root / "Budget 2027.xlsx").write_bytes(b"PK\x03\x04 not really a workbook")
     (root / "notes.pdf").write_bytes(b"%PDF-1.4 not really a pdf")
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "secret.txt").write_text("def leaked():\n    pass\n")
+    (outside / "secret.txt").write_text("def leaked():\n    pass\n", encoding="utf-8")
     try:
         os.symlink(outside / "secret.txt", root / "leak.txt")
         os.symlink(outside, root / "out")
@@ -432,7 +432,7 @@ def test_files_describes_documents_sections_and_code_parts(budget):
 def test_export_keeps_only_the_stored_link_fields(monkeypatch):
     from mnemolith import portability
     mem = {"id": "m1", "project": "budget", "text": "a fact", "status": "active", "source": "test",
-           "created_at": "1", "files": "README.md#Setup@" + "a" * 12 + ",Plan.docx@c1-" + "b" * 40}
+           "created_at": "1796700000000", "files": "README.md#Setup@" + "a" * 12 + ",Plan.docx@c1-" + "b" * 40}
 
     class Pipe:
         def __init__(self):
@@ -453,6 +453,21 @@ def test_export_keeps_only_the_stored_link_fields(monkeypatch):
     (project,) = portability.export(["budget"])["projects"]
     assert project["memories"][0]["files"] == [{"path": "README.md#Setup", "hash": "a" * 12},
                                                {"path": "Plan.docx", "hash": "c1-" + "b" * 40}]
+
+
+def test_a_time_windows_cannot_make_local_falls_back_to_utc(monkeypatch):
+    from datetime import datetime as real
+    from mnemolith import portability
+
+    class Clock(real):
+        @classmethod
+        def fromtimestamp(cls, seconds, tz=None):
+            if tz is None:
+                raise OSError(22, "Invalid argument")  # what Windows raises for times it can't make local
+            return real.fromtimestamp(seconds, tz)
+    monkeypatch.setattr(portability, "datetime", Clock)
+    assert portability._iso("1796700000000") == "2026-12-08T03:20:00+00:00"
+    assert portability._iso("1") == "1970-01-01T00:00:00+00:00"
 
 
 # ---------- path safety ----------
@@ -480,8 +495,8 @@ def test_api_files_leaves_out_a_tracked_symlink_that_leads_outside(tmp_path, eng
     need_symlinks(tmp_path)
     root = tmp_path / "shop"
     root.mkdir()
-    (tmp_path / "secret.txt").write_text("outside")
-    (root / "a.py").write_text("x = 1\n")
+    (tmp_path / "secret.txt").write_text("outside", encoding="utf-8")
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
     os.symlink(tmp_path / "secret.txt", root / "leak.txt")
     for args in (["init", "-q"], ["add", "."]):
         subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
@@ -531,7 +546,7 @@ def test_adding_a_folder_speaks_of_folders_not_repos(tmp_path, monkeypatch):
 # ---------- fix round 1 ----------
 
 def test_a_file_with_a_hash_sign_in_its_name_is_listed_as_one_file(budget, engine):
-    (budget / "Q1#2 review.md").write_text("# Review\n\nfine\n")
+    (budget / "Q1#2 review.md").write_text("# Review\n\nfine\n", encoding="utf-8")
     (found,) = ui.api_files({"project": "budget", "q": "review"}, {})["files"]
     assert (found["path"], found["name"], found["part"], found["kind"]) == ("Q1#2 review.md", "Q1#2 review.md", "",
                                                                             "Markdown")
@@ -542,7 +557,7 @@ def test_a_file_with_a_hash_sign_in_its_name_is_listed_as_one_file(budget, engin
 @pytest.mark.parametrize("path", [".env", ".env.local", "src/.env.production", ".git/config", "src/.git/HEAD"])
 def test_env_files_and_anything_in_git_are_never_read_or_linked(budget, engine, path):
     (budget / path).parent.mkdir(parents=True, exist_ok=True)
-    (budget / path).write_text("DEBUG=1\n")
+    (budget / path).write_text("DEBUG=1\n", encoding="utf-8")
     expected = (400, f"{path} can hold passwords or keys, so it can't be linked or read here.")
     assert error_of(ui.api_parts, {"project": "budget", "path": path}, {}) == expected
     assert error_of(ui.api_note, {}, {"project": "budget", "text": "a note", "files": [path]}) == (
@@ -553,8 +568,8 @@ def test_env_files_and_anything_in_git_are_never_read_or_linked(budget, engine, 
 
 
 def test_a_file_named_like_env_but_not_one_can_still_be_linked(budget, engine):
-    (budget / "env.md").write_text("# Env\n")
-    (budget / "environment.py").write_text("X = 1\n")
+    (budget / "env.md").write_text("# Env\n", encoding="utf-8")
+    (budget / "environment.py").write_text("X = 1\n", encoding="utf-8")
     out = ui.api_note({}, {"project": "budget", "text": "a note", "files": ["env.md", "environment.py#X"]})
     assert out["ok"]
 
@@ -562,7 +577,7 @@ def test_a_file_named_like_env_but_not_one_can_still_be_linked(budget, engine):
 def test_parts_are_capped(budget, engine):
     many = "".join(f"## Part {i}\n\ntext\n\n" for i in range(team.MAX_PARTS + 50))
     assert len(team.parts_of(many, markdown=True)) == team.MAX_PARTS
-    (budget / "long.md").write_text(many)
+    (budget / "long.md").write_text(many, encoding="utf-8")
     parts = ui.api_parts({"project": "budget", "path": "long.md"}, {})["parts"]
     assert len(parts) == team.MAX_PARTS and parts[-1]["name"] == f"Part {team.MAX_PARTS - 1}"
 
@@ -680,7 +695,7 @@ def test_a_plain_folder_gets_no_github_link_and_a_github_repo_does(tmp_path, mon
 
 @pytest.mark.parametrize("name", ["deadline", "kind", "text"])
 def test_a_file_named_like_a_cache_key_doesnt_break_the_list(budget, name):
-    (budget / name).write_text("def f():\n    pass\n\nclass C:\n    pass\n")
+    (budget / name).write_text("def f():\n    pass\n\nclass C:\n    pass\n", encoding="utf-8")
     links = server.link_files([f"{name}#f", f"{name}#C", "src/app.py#total"], budget)
     texts = {}
     shown = ui._files(links, budget, texts)
@@ -716,7 +731,7 @@ def test_a_failed_stat_isnt_kept(budget, monkeypatch):
 @pytest.mark.parametrize("path", [".ENV", ".Env.local", "src/.ENV.production", ".GIT/config", "src/.Git/HEAD"])
 def test_env_and_git_are_refused_whatever_the_case(budget, engine, path):
     (budget / path).parent.mkdir(parents=True, exist_ok=True)
-    (budget / path).write_text("DEBUG=1\n")
+    (budget / path).write_text("DEBUG=1\n", encoding="utf-8")
     assert error_of(ui.api_parts, {"project": "budget", "path": path}, {}) == (
         400, f"{path} can hold passwords or keys, so it can't be linked or read here.")
     assert error_of(ui.api_note, {}, {"project": "budget", "text": "a note", "files": [path]})[0] == 400
@@ -725,9 +740,9 @@ def test_env_and_git_are_refused_whatever_the_case(budget, engine, path):
 
 def test_a_symlink_to_an_env_file_or_into_git_is_refused(budget, engine):
     need_symlinks(budget)
-    (budget / ".env").write_text("DEBUG=1\n")
+    (budget / ".env").write_text("DEBUG=1\n", encoding="utf-8")
     (budget / ".git").mkdir()
-    (budget / ".git" / "config").write_text("[core]\n")
+    (budget / ".git" / "config").write_text("[core]\n", encoding="utf-8")
     os.symlink(budget / ".env", budget / "notes.txt")
     os.symlink(budget / ".git" / "config", budget / "settings.ini")
     for link in ("notes.txt", "settings.ini"):

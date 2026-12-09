@@ -694,8 +694,9 @@ function diff(files) {
   if (!known.length) return null;
   return h("div", { class: "diff", role: "table", "aria-label": "Linked files, and whether each changed" },
     known.map((f) => {
-      const changed = f.now !== f.hash;
-      const word = !changed ? "unchanged" : f.now !== "missing" ? "changed" : f.part ? "part not found" : "deleted or moved";
+      const online = f.now === "not downloaded";  // a cloud file kept online only: never read, counts as unchanged
+      const changed = f.now !== f.hash && !online;
+      const word = online ? "not downloaded (not compared)" : !changed ? "unchanged" : f.now !== "missing" ? "changed" : f.part ? "part not found" : "deleted or moved";
       return h("div", { role: "row", style: "display:contents" },
         h("span", { class: "path", role: "cell" }, linkLabel(f)),
         h("span", { class: "hashes", role: "cell" }, h("span", { class: changed ? "now" : "same" }, word)));
@@ -1812,7 +1813,7 @@ function renderNote() {
       put(found, r.files.length ? r.files.map((f) => h("li", {}, h("button", { type: "button", onclick: () => {
         if (!n.links.some((l) => l.path === f.path && !l.part)) n.links.push({ ...f, part: "", part_kind: "" });
         renderPicked(); status.textContent = `Linked ${f.name}.`;
-      } }, linkLabel(f)))) : h("li", { class: "found-more" }, search.value.trim() ? `No files match “${search.value.trim()}”.` : "This folder has no files to link."));
+      } }, linkLabel(f), f.downloaded === false ? h("span", { class: "line" }, " not downloaded") : null))) : h("li", { class: "found-more" }, search.value.trim() ? `No files match “${search.value.trim()}”.` : "This folder has no files to link."));
     } catch (e) { status.textContent = ""; error.textContent = e.message; }
   };
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(lookUp, 200); });
@@ -1829,7 +1830,8 @@ function renderNote() {
     put(picked, n.links.map((l, i) => {
       const remove = h("button", { class: "btn icon-only", type: "button", "aria-label": `Remove ${l.name}${l.part ? `, ${partWords(l)}` : ""}`,
         onclick: () => { n.links.splice(i, 1); renderPicked(Math.min(i, n.links.length - 1)); status.textContent = `Removed ${l.name}.`; } }, icon("close", 12));
-      const partButton = !(l.has_parts ?? l.text) ? null : l.part
+      const partButton = l.downloaded === false ? h("span", { class: "help" }, "Not downloaded on this computer: open it once to link one part")
+        : !(l.has_parts ?? l.text) ? null : l.part
         ? h("button", { class: "linkish", type: "button", onclick: () => { l.part = ""; l.part_kind = ""; renderPicked(i); status.textContent = `${l.name}: whole file.`; } }, "Link the whole file instead")
         : h("button", { class: "linkish", type: "button", "aria-expanded": "false", onclick: (e) => partPicker(l, i, item, e.currentTarget) }, "Link only one part…");
       const item = h("li", {}, linkLabel(l), h("span", { class: "row-actions" }, partButton, remove));

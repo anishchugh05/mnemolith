@@ -126,7 +126,7 @@ def _claude(*args: str) -> subprocess.CompletedProcess:
     # stdin closed: from the one-line installer, stdin is the terminal reopened (`</dev/tty`), and Claude Code's
     # runtime crashes on that ("EINVAL: invalid argument, kqueue") before doing anything.
     return subprocess.run([shutil.which("claude") or "claude", *args], capture_output=True, text=True, timeout=60,
-                          stdin=subprocess.DEVNULL)
+                          stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
 
 
 def connect_claude_code() -> Tuple[bool, str]:

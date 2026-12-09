@@ -141,9 +141,12 @@ def _binary_changed(root: Path, path: str, saved: str) -> bool:
     say nothing about a fact, so the memory is left for a decision."""
     from . import team
     p = _inside(root, path)
-    if p is None or not p.is_file() or not team.is_binary(p):
-        return False
-    return server.content_hashes([path], root, like={path: saved})[path] != saved
+    try:
+        if p is None or not p.is_file() or not team.is_binary(p):
+            return False
+    except server.NotDownloaded:
+        return False  # never read; content_hashes below would say NOT_DOWNLOADED, which isn't a change
+    return server.content_hashes([path], root, like={path: saved})[path] not in (saved, server.NOT_DOWNLOADED)
 
 
 def get_memory(memory_id: str) -> Optional[dict]:
@@ -179,7 +182,7 @@ def current_version(root: Path, path: str) -> Optional[str]:
     if p is None or not p.is_file():
         return None
     try:
-        if p.stat().st_size > MAX_FILE_BYTES:
+        if p.stat().st_size > MAX_FILE_BYTES or server.not_downloaded(p):  # not downloaded: never read
             return None
         return p.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -590,6 +593,10 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
         if now == saved:
             files.append(link)
             continue
+        if now == server.NOT_DOWNLOADED:  # can't be compared without downloading it: kept as it was
+            files.append(link)
+            evidence.append(_not_downloaded_evidence(root, path))
+            continue
         if now == "missing":
             moved = find_move(root, path, saved)
             if not moved:
@@ -753,10 +760,21 @@ def removed_or_added_related(removed: List[str], added: List[str], key_words: se
     return any(_related(l, key_words) and not COMMENT.match(l) for l in removed + added if l.strip())
 
 
+def _not_downloaded_evidence(root: Path, path: str) -> dict:
+    if server.cloud_state(root / path) == server.UNSURE:
+        return {"kind": "file", "label": f"Windows couldn't say whether {path} is downloaded",
+                "detail": "so it wasn't read or compared; it counts as unchanged"}
+    return {"kind": "file", "label": f"{path} isn't downloaded on this computer",
+            "detail": "kept online only, so it wasn't compared; it counts as unchanged"}
+
+
 def change_evidence(memory: dict, root: Path, limit: int = 8) -> List[dict]:
     """The lines that changed in a memory's linked files, as evidence to show next to a draft."""
     out = []
     for link, path, saved in _file_links(root, memory.get("files", "")):
+        if server.not_downloaded(root / path):  # kept online only: never read, so nothing to compare
+            out.append(_not_downloaded_evidence(root, path))
+            continue
         old, now = old_version(root, saved), current_version(root, path)
         if now is None and not (root / path).exists():
             moved = find_move(root, path, saved)
@@ -826,7 +844,10 @@ def _old_rules(draft: dict) -> bool:
 def drifted(draft: dict, root: Path) -> bool:
     """True when a file the draft was based on changed after it was drafted."""
     saved = draft.get("file_hashes") or {}
-    return bool(saved) and server.content_hashes(list(saved), root, like=saved) != saved
+    if not saved:
+        return False
+    now = server.content_hashes(list(saved), root, like=saved)
+    return any(now[f] not in (h, server.NOT_DOWNLOADED) for f, h in saved.items())  # not downloaded: can't tell
 
 
 def drift_message(draft: dict) -> str:
@@ -899,7 +920,7 @@ def _in_folder(root: Path, needle: str) -> bool:
             break
         target = root / f
         try:
-            if target.stat().st_size > MAX_FILE_BYTES or team.is_binary(target):
+            if target.stat().st_size > MAX_FILE_BYTES or server.not_downloaded(target) or team.is_binary(target):
                 continue
             if want in target.read_bytes().decode("utf-8", errors="replace").lower():
                 return True

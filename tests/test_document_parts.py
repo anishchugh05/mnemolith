@@ -277,7 +277,7 @@ def folder(home):
     docx(root / "plan.docx")
     xlsx(root / "budget.xlsx")
     pdf(root / "paper.pdf", PAPER)
-    (root / "README.md").write_text("# Notes\n\n## Intro\n\nHello.\n")
+    (root / "README.md").write_text("# Notes\n\n## Intro\n\nHello.\n", encoding="utf-8")
     assert server.git_top_of(root) is None, "tmp_path must not be inside a git repo for these tests"
     return root
 
@@ -566,7 +566,7 @@ def test_a_pdf_page_hash_is_its_text_with_the_pypdf_version(folder):
         pdfpart._state({"version": "7.4", "pages": 3, "texts": {"1": "ab"}}, 1)  # another pypdf minor: another hash
     import importlib.metadata
     pinned = importlib.metadata.version("pypdf").rsplit(".", 1)[0]
-    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     assert f'"pypdf>={pinned},<' in pyproject  # the version mixed in is the pinned minor
 
 
@@ -1055,5 +1055,5 @@ def test_what_ai_tools_and_people_are_told_says_documents_have_parts():
     assert "aren't supported" not in told and "plan.docx#Pricing" in told and "paper.pdf#page-3" in told
     page = (Path(ui.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     assert "For a text file you can link only one part" not in page and "an Excel sheet or a PDF page" in page
-    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     assert "pdfpart.PYPDF" not in pyproject and not hasattr(pdfpart, "PYPDF")

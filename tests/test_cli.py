@@ -67,5 +67,5 @@ def test_import_names_pairs_that_may_be_duplicates_or_contradictions(monkeypatch
 
 def test_the_dashboard_never_says_a_pair_may_contradict_without_saying_duplicate():
     from pathlib import Path
-    page = (Path(ui.__file__).parent / "ui" / "index.html").read_text()
+    page = (Path(ui.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     assert "may contradict" not in page

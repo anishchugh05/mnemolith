@@ -72,7 +72,7 @@ def folder(home):
     (root / "report.pdf").write_bytes(PDF)
     (root / "plan.docx").write_bytes(DOCX)
     (root / "budget.xlsx").write_bytes(XLSX)
-    (root / "readme.md").write_text("# Notes\n\nThe deploy key lives in the vault.\n")
+    (root / "readme.md").write_text("# Notes\n\nThe deploy key lives in the vault.\n", encoding="utf-8")
     assert server.git_top_of(root) is None, "tmp_path must not be inside a git repo for these tests"
     return root
 
@@ -214,7 +214,7 @@ def test_whole_file_links_to_documents_are_flagged_after_an_edit(folder, mems):
 
 def test_is_binary_knows_document_suffixes_and_nul_bytes_but_not_text(folder):
     (folder / "data").write_bytes(b"abc\x00def")
-    (folder / "notes.txt").write_text("plain text\n")
+    (folder / "notes.txt").write_text("plain text\n", encoding="utf-8")
     assert team.is_binary(folder / "report.pdf")
     assert team.is_binary(folder / "data")
     assert not team.is_binary(folder / "notes.txt")
@@ -294,9 +294,9 @@ def test_mender_ground_searches_a_plain_folders_text_files(folder):
 def test_files_in_skips_hidden_entries_and_junk_folders(folder):
     for junk in ("node_modules/x.js", ".cache/y.txt", "build/z.o", "__pycache__/m.pyc", ".venv/lib.py"):
         (folder / junk).parent.mkdir(parents=True, exist_ok=True)
-        (folder / junk).write_text("junk")
-    (folder / ".env").write_text("SECRET=1")
-    (folder / "a" / "b" / "deep.md").write_text("deep")
+        (folder / junk).write_text("junk", encoding="utf-8")
+    (folder / ".env").write_text("SECRET=1", encoding="utf-8")
+    (folder / "a" / "b" / "deep.md").write_text("deep", encoding="utf-8")
     assert sorted(team.files_in(folder)) == ["a/b/deep.md", "budget.xlsx", "plan.docx", "readme.md", "report.pdf"]
 
 
@@ -313,7 +313,7 @@ def test_files_in_does_not_follow_symlinks_and_survives_a_loop(folder):
 def test_files_in_skips_unreadable_folders_quietly(folder):
     locked = folder / "locked"
     locked.mkdir()
-    (locked / "secret.md").write_text("x")
+    (locked / "secret.md").write_text("x", encoding="utf-8")
     locked.chmod(0)
     try:
         assert "readme.md" in team.files_in(folder)
@@ -324,7 +324,7 @@ def test_files_in_skips_unreadable_folders_quietly(folder):
 def test_a_walk_stops_at_the_time_budget(folder, monkeypatch):
     for i in range(20):
         (folder / f"d{i:02}").mkdir()
-        (folder / f"d{i:02}" / "f.md").write_text("x")
+        (folder / f"d{i:02}" / "f.md").write_text("x", encoding="utf-8")
     ticks = iter(range(10_000))
     monkeypatch.setattr(team, "_clock", lambda: float(next(ticks)))  # one second passes per look at the clock
     files, walked, complete = team._listing(folder)
@@ -350,25 +350,25 @@ def repo(home):
     git(root, "init", "-q")
     git(root, "config", "user.email", "t@example.com")
     git(root, "config", "user.name", "t")
-    (root / ".gitignore").write_text("ignored/\n*.log\n")
+    (root / ".gitignore").write_text("ignored/\n*.log\n", encoding="utf-8")
     (root / "src").mkdir()
-    (root / "src" / "a.py").write_text("print(1)\n")
-    (root / "src" / "gone.py").write_text("print(2)\n")
+    (root / "src" / "a.py").write_text("print(1)\n", encoding="utf-8")
+    (root / "src" / "gone.py").write_text("print(2)\n", encoding="utf-8")
     (root / "node_modules").mkdir()
-    (root / "node_modules" / "kept.js").write_text("tracked even here\n")
+    (root / "node_modules" / "kept.js").write_text("tracked even here\n", encoding="utf-8")
     git(root, "add", ".")
     git(root, "commit", "-qm", "one")
     (root / "src" / "gone.py").unlink()  # tracked but deleted: git still lists it
-    (root / "untracked.md").write_text("new\n")
+    (root / "untracked.md").write_text("new\n", encoding="utf-8")
     (root / "ignored").mkdir()
-    (root / "ignored" / "x.md").write_text("only-in-ignored-files\n")
-    (root / "debug.log").write_text("ignored\n")
+    (root / "ignored" / "x.md").write_text("only-in-ignored-files\n", encoding="utf-8")
+    (root / "debug.log").write_text("ignored\n", encoding="utf-8")
     return root
 
 
 def ls_files(root, *extra):
     out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", *extra], cwd=root, capture_output=True,
-                         text=True, check=True)
+                         text=True, check=True, encoding="utf-8")
     return [f for f in out.stdout.splitlines() if f]
 
 
@@ -386,11 +386,11 @@ def test_in_a_git_repo_folder_files_are_git_ls_files(repo):
 
 def test_in_a_git_repo_moved_to_searches_git_ls_files_only(repo):
     saved = server.blob_hash(repo / "src" / "a.py")
-    (repo / "ignored" / "a.py").write_text("print(1)\n")  # same contents, but ignored by git
+    (repo / "ignored" / "a.py").write_text("print(1)\n", encoding="utf-8")  # same contents, but ignored by git
     (repo / "src" / "a.py").unlink()
     assert team.moved_to(repo, "src/a.py", saved, same=server.blob_hash) is None
     (repo / "lib").mkdir()
-    (repo / "lib" / "b.py").write_text("print(1)\n")
+    (repo / "lib" / "b.py").write_text("print(1)\n", encoding="utf-8")
     assert team.moved_to(repo, "src/a.py", saved, same=server.blob_hash) == "lib/b.py"
 
 
@@ -403,7 +403,7 @@ def old_folder_files(root, path):
     """team._folder_files as it was before folder mode (HEAD at 453658f), for comparison."""
     try:
         out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "--", path], cwd=root,
-                             capture_output=True, text=True, timeout=10)
+                             capture_output=True, text=True, timeout=10, encoding="utf-8")
         names = sorted(n for n in out.stdout.splitlines() if n) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         names = None
@@ -418,11 +418,11 @@ def old_folder_files(root, path):
 @pytest.mark.parametrize("failure", ["timeout", "error"])
 def test_in_a_git_repo_whose_listing_fails_a_linked_folder_reads_as_before(repo, monkeypatch, failure):
     # a linked folder with a hidden file and junk folders, which the old fallback (unlike the plain walk) counts
-    (repo / "src" / ".hidden.py").write_text("hidden\n")
+    (repo / "src" / ".hidden.py").write_text("hidden\n", encoding="utf-8")
     (repo / "src" / "node_modules").mkdir()
-    (repo / "src" / "node_modules" / "dep.js").write_text("dep\n")
+    (repo / "src" / "node_modules" / "dep.js").write_text("dep\n", encoding="utf-8")
     (repo / "src" / "build").mkdir()
-    (repo / "src" / "build" / "out.txt").write_text("out\n")
+    (repo / "src" / "build" / "out.txt").write_text("out\n", encoding="utf-8")
     real_run = subprocess.run
 
     def slow_git(cmd, *a, **k):
@@ -467,7 +467,7 @@ def test_big_file_hashes_are_reused_only_while_stat_is_unchanged(home, monkeypat
     os.utime(f, (old, old))  # same size and mtime: ctime still tells
     assert server.blob_hash(f) != first
     assert server.blob_hash(f) == subprocess.run(["git", "hash-object", str(f)], capture_output=True, text=True,
-                                                 check=True).stdout.strip()
+                                                 check=True, encoding="utf-8").stdout.strip()
 
 
 def test_a_just_changed_big_file_is_always_hashed_again(home):
@@ -489,7 +489,7 @@ def desktop(home, db, monkeypatch):
 
 
 def entry(config_file):
-    return json.loads(config_file.read_text())["mcpServers"]["mnemolith"]
+    return json.loads(config_file.read_text(encoding="utf-8"))["mcpServers"]["mnemolith"]
 
 
 def test_claude_desktop_without_a_folder_gets_exactly_the_old_entry(desktop, monkeypatch):
