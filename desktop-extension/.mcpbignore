@@ -1,0 +1,9 @@
+# scripts/build_mcpb.py packs a staged copy holding only the files it allows, so none of these should ever be
+# there. This is a second guard, for packing this folder by hand with `mcpb pack`.
+.venv/
+__pycache__/
+*.pyc
+.env*
+make_icon.py
+dist/
+*.mcpb
