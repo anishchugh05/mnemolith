@@ -343,6 +343,8 @@ ol.timeline .details { font-size: var(--t-sm); color: var(--ink-2); margin: 1px 
 .tool-row .name { font-weight: 500; }
 .tool-row .status { display: flex; align-items: center; gap: 8px; font-size: var(--t-xs); color: var(--ink-2); margin-top: 2px; }
 .tool-row .status .pip { margin-top: 0; }
+.tool-row .tool-note { margin: 6px 0 0; font-size: var(--t-sm); color: var(--ink-2); max-width: 68ch; }
+.tool-row .desktop-folder p { margin: 4px 0 0; font-size: var(--t-xs); color: var(--ink-2); }
 .cmd { display: block; font-family: var(--mono); font-size: var(--t-sm); background: var(--surface-2); border: 1px solid var(--rule); border-radius: 6px; padding: 9px 12px; margin: 6px 0 12px; overflow-wrap: anywhere; color: var(--ink); }
 @media (hover: hover) and (pointer: fine) {
   .pick:not(.known):hover { background: var(--surface-2); }
@@ -1243,14 +1245,64 @@ async function saveMender(on, button) {
   } catch (e) { notify(e.message); button.disabled = false; }
 }
 
-async function toolAction(tool, action, button) {
+async function toolAction(tool, action, button, extra) {
   button.disabled = true;
   try {
-    const r = await api(`/api/tools/${action}`, { tool: tool.id });
+    const r = await api(`/api/tools/${action}`, { tool: tool.id, ...(extra || {}) });
     notify(r.message);
+    state.desktopFolder = null;
     state.tools = await api("/api/tools");
     renderTools();
   } catch (e) { notify(e.message); button.disabled = false; }
+}
+
+// Claude Desktop isn't opened in a folder, so connecting it asks which folder its memories belong to (the same
+// choose-or-paste as Add a project folder). Without one it would get a second, empty store in the home folder.
+function desktopFolderForm(tool) {
+  const input = h("input", { id: "desktop-folder", type: "text", placeholder: "~/Documents/Budget 2027", spellcheck: "false",
+                             autocomplete: "off", value: state.desktopFolder || "" });
+  input.addEventListener("input", () => { state.desktopFolder = input.value; });
+  const go = h("button", { class: "btn primary", type: "button", onclick: () => {
+    if (!input.value.trim()) { notify("Choose the folder Claude Desktop’s memories belong to first."); input.focus(); return; }
+    toolAction(tool, "connect", go, { folder: input.value.trim() }); } }, "Connect");
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
+  const pick = h("button", { class: "btn with-icon", type: "button", onclick: async () => {
+    pick.disabled = true;
+    try { const { path } = await api("/api/pick-folder", {}); if (path) { input.value = path; state.desktopFolder = path; } }
+    catch (e) { notify(e.message); input.focus(); }
+    finally { pick.disabled = false; } } }, icon("folder", 14), "Choose a folder…");
+  const cancel = h("button", { class: "btn", type: "button", onclick: () => { state.desktopFolder = null; renderTools(); } }, "Cancel");
+  return h("div", { class: "desktop-folder" },
+    h("label", { class: "path-label", for: "desktop-folder" }, "Which folder should Claude Desktop’s memories belong to?"),
+    h("p", {}, "Usually the folder you work in. Memories can be linked to the files in it."),
+    h("div", { class: "path-form" }, input, pick, go, cancel));
+}
+
+// Claude Desktop with the Mnemolith extension installed: it's connected through that, so there's no Connect here
+// (a second connection makes Claude see two memory stores). An older connection from before the extension is
+// offered for removal; it calls Disconnect, which removes only Mnemolith's own entry from Claude Desktop's settings.
+function desktopExtensionRow(tool) {
+  const where = tool.folder_name ? ` for the folder “${tool.folder_name}”` : "";
+  let word, says;
+  if (tool.via === "unknown") {
+    word = "Couldn’t check";
+    says = "Mnemolith couldn’t read Claude Desktop’s list of extensions, so it can’t tell whether the Mnemolith extension is installed. It won’t add another connection here; check Claude Desktop’s settings, under Extensions.";
+  } else if (tool.enabled === false) {
+    word = "Extension turned off";
+    says = "The Mnemolith extension is installed in Claude Desktop, but turned off. Turn it on in Claude Desktop’s settings, under Extensions.";
+  } else {
+    word = "Connected through the Mnemolith extension";
+    says = `Claude Desktop is connected through the Mnemolith extension${where}. To use a different folder, change it in the extension’s settings in Claude Desktop.`;
+  }
+  const remove = tool.old_entry
+    ? h("button", { class: "btn", type: "button", onclick: () => toolAction(tool, "disconnect", remove) }, "Remove the older connection")
+    : h("span");
+  return h("div", { class: "tool-row" },
+    h("div", {}, h("span", { class: "name" }, tool.label),
+      h("span", { class: "status" }, pip(tool.via === "extension" && tool.enabled !== false ? "active" : "retired"), word),
+      h("p", { class: "tool-note" }, says),
+      tool.old_entry ? h("p", { class: "tool-note" }, "There’s also an older Mnemolith connection in Claude Desktop, so Claude sees two separate memory stores. Remove the older one; your memories stay.") : null),
+    remove);
 }
 
 function renderTools() {
@@ -1265,13 +1317,20 @@ function renderTools() {
     return;
   }
   const rows = t.tools.map((tool) => {
+    const desktop = tool.id === "claude-desktop";
+    if (desktop && (tool.via === "extension" || tool.via === "unknown")) return desktopExtensionRow(tool);
     const word = tool.connected ? "Connected" : tool.installed ? "Not connected" : "Not installed";
+    const asking = desktop && !tool.connected && tool.installed && typeof state.desktopFolder === "string";
     const btn = tool.connected
       ? h("button", { class: "btn", type: "button", onclick: () => toolAction(tool, "disconnect", btn) }, "Disconnect")
-      : tool.installed ? h("button", { class: "btn", type: "button", onclick: () => toolAction(tool, "connect", btn) }, "Connect") : h("span");
+      : asking ? h("span")
+      : tool.installed ? h("button", { class: "btn", type: "button", onclick: () => {
+          if (desktop) { state.desktopFolder = ""; renderTools(); document.getElementById("desktop-folder")?.focus(); }
+          else toolAction(tool, "connect", btn); } }, "Connect") : h("span");
     return h("div", { class: "tool-row" },
       h("div", {}, h("span", { class: "name" }, tool.label),
-        h("span", { class: "status" }, pip(tool.connected ? "active" : "retired"), word)),
+        h("span", { class: "status" }, pip(tool.connected ? "active" : "retired"), word),
+        asking ? desktopFolderForm(tool) : null),
       btn);
   });
   const exp = h("button", { class: "btn with-icon", type: "button", onclick: () => exportMemories(null, exp) }, icon("export", 14), "Export all memories");
@@ -1427,7 +1486,7 @@ function renderAttention() {
     put(fold, h("div", {}, h("article", { class: "decision", "aria-label": `Possible duplicate or contradiction: ${c.new_id} and ${c.old_id}` },
       pip("conflict"),
       h("div", {},
-        h("p", { class: "why" }, `These may be duplicates or contradict each other (similarity ${c.similarity.toFixed(2)}).`),
+        h("p", { class: "why" }, `These may be duplicates or contradict each other${PLAIN ? "" : ` (similarity ${c.similarity.toFixed(2)})`}.`),
         h("div", { class: "pair" },
           h("div", {}, h("span", { class: "label" }, "Newer, ", h("span", { class: "mono" }, c.new_id)), h("p", {}, richText(c.new_text))),
           h("div", {}, h("span", { class: "label" }, "Older, ", h("span", { class: "mono" }, c.old_id)), h("p", {}, richText(c.old_text)))),
@@ -1693,7 +1752,7 @@ function renderList() {
             m.fixed ? h("span", { class: "fixed-tag" }, "Fixed by Mender") : null) : null),
         h("span", { class: "side" },
           h("span", { class: `word ${shown(m)}` }, STATE_WORD[shown(m)]), h("br"),
-          m.score !== undefined ? h("span", { class: "mono", title: "How close in meaning to your search" }, m.score.toFixed(2))
+          m.score !== undefined && !PLAIN ? h("span", { class: "mono", title: "How close in meaning to your search" }, m.score.toFixed(2))
                                 : time(m.created_at))))))));
 }
 

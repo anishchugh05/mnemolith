@@ -291,7 +291,7 @@ def test_a_flip_shows_in_recall(installs, monkeypatch):
         monkeypatch.setattr(server, name, value)
     first, second = server.recall("deploys"), server.recall("deploys")
     assert first.endswith("\n\nTell the user, once: " + hints.engine_flip())
-    assert second == "Project shop (folder ~/shop)\nNo current memories match this."
+    assert second == "Project shop (folder ~/shop)\nNo current memories match this: project shop has no memories yet."
 
 
 def test_two_upgrades_far_apart_or_by_different_versions_are_not_a_flip(installs):

@@ -25,9 +25,10 @@ import build_mcpb  # noqa: E402
 import bump_version  # noqa: E402
 
 # Tools serve registers only in some sessions: share_with_team where the folder has a team memory this person
-# uses, list_stale and propose_fix with Mender on (off unless the person turns it on). The manifest lists the
+# uses, list_stale and propose_fix with Mender on (off unless the person turns it on), sync_to_files everywhere
+# but Claude Desktop (which writes no notes files into the folder). The manifest lists the
 # others and says more can appear (tools_generated).
-SOMETIMES = {"share_with_team", "list_stale", "propose_fix"}
+SOMETIMES = {"share_with_team", "list_stale", "propose_fix", "sync_to_files"}
 
 
 def manifest() -> dict:
@@ -94,7 +95,8 @@ def test_the_folder_becomes_mnemolith_repo_and_desktop_mode_is_on():
     assert folder["type"] == "directory" and folder["required"] is True and "multiple" not in folder
     assert folder["title"] and folder["description"]
     assert m["server"]["mcp_config"]["env"] == {"MNEMOLITH_REPO": "${user_config.folder}",
-                                                "MNEMOLITH_SOURCE": "claude-desktop", "MNEMOLITH_NO_TERMINAL": "1"}
+                                                "MNEMOLITH_SOURCE": "claude-desktop", "MNEMOLITH_NO_TERMINAL": "1",
+                                                "MNEMOLITH_EXTENSION": "1"}
 
 
 def test_the_tools_are_the_ones_the_server_registers():

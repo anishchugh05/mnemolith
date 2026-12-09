@@ -44,6 +44,8 @@ def migrate_home() -> Optional[str]:
     """Moves ~/.aether-cache to ~/.mnemolith once. Returns a sentence saying so, or None if there was nothing to do."""
     if config.CUSTOM_HOME or not OLD_HOME.is_dir() or config.HOME.exists():
         return None
+    from . import engine
+    engine.check_scratch()  # a scratch run must not move or stop anything of the real install
     _stop_old_engine()
     try:
         os.replace(OLD_HOME, config.HOME)

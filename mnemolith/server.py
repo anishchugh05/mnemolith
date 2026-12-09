@@ -162,6 +162,7 @@ def embedder():
     with _embedder_lock:
         if _embedder is None:
             from fastembed import TextEmbedding  # imported lazily so the server starts instantly
+            engine.check_scratch_home(config.MODELS_DIR)  # a scratch run never fills the real model folder
             config.MODELS_DIR.mkdir(parents=True, exist_ok=True)
             # a fixed cache folder: fastembed's default is a temp folder, which the OS may wipe on reboot
             _embedder = TextEmbedding(config.MODEL, cache_dir=str(config.MODELS_DIR))
@@ -194,19 +195,63 @@ def embed_many(texts: List[str]) -> List[List[str]]:
     return [[f"{x:.6f}" for x in v] for v in vecs]
 
 
+# How long a tool waits for start-up (warm_up: the engine and the model, which the first start downloads) before it
+# answers "still starting". Well under Claude Desktop's tool-call timeout (60 s by default, read from Claude
+# Desktop's code, 2026-12-09), so the AI gets that answer instead of an error it may read as "no memories".
+START_WAIT = 20.0
+_started = threading.Event()  # set once warm_up's work is done, whether or not it worked
+_warming = False  # warm_up ran in this process (serve() runs it); without it there's nothing to wait for
+_start_problem = ""  # why warm_up's last try failed, as store_down words it; "" while it runs or once it worked
+_retry_lock = threading.Lock()  # so only one start-up retry runs at a time
+
+
 def warm_up() -> None:
-    """Starts the engine and loads the model in the background, so the AI's first call is fast."""
+    """Starts the engine and loads the model in the background, so the AI's first call is fast. What went wrong, if
+    anything, is kept in _start_problem for _starting to report (and retry), so no tool redoes it inline."""
+    global _warming, _start_problem
+    _warming = True
+    _start_problem = ""
+    _started.clear()
+
     def work():
+        global _start_problem
+        problem = ""
         try:
-            engine.ensure_running()
-        except Exception:
-            pass  # reported properly when a tool is actually called
-        try:
-            if not config.FAKE_EMBEDDER:
-                embedder()
-        except Exception:
-            pass
+            try:
+                engine.ensure_running()
+            except Exception as e:
+                problem = f"its engine isn't running and couldn't be started. {e}"
+            try:
+                if not config.FAKE_EMBEDDER:
+                    embedder()
+            except Exception as e:
+                problem = problem or (f"the embedding model couldn't be loaded ({e}). The first run downloads it "
+                                      f"from Hugging Face (huggingface.co, about 90 MB), so check that your network "
+                                      f"allows it.")
+        finally:
+            _start_problem = problem
+            _started.set()
     threading.Thread(target=work, daemon=True).start()
+
+
+def _starting(saving: bool = False) -> str:
+    """"" once start-up is done; else waits for it up to START_WAIT and, if it's still going, the "still starting"
+    answer. A process that never ran warm_up (tests calling the tools directly, `mnemolith` commands) counts as
+    started: nothing is loading in the background there, and a tool loads what it needs itself.
+    If start-up failed (the engine or Java couldn't start, the model couldn't be downloaded), the tool doesn't redo
+    that inline, which could take longer than the AI tool waits: it answers with what went wrong, and start-up is
+    tried again in the background (one try at a time), so a later call can work."""
+    if not _warming:
+        return ""
+    if not _started.wait(START_WAIT):
+        return hints.still_starting(saving)
+    problem = _start_problem
+    if not problem:
+        return ""
+    with _retry_lock:
+        if _started.is_set() and _start_problem:  # not already being retried by another call
+            warm_up()
+    return store_down(EngineDown(problem))
 
 
 def when(ms: str) -> str:
@@ -220,6 +265,61 @@ def workdir() -> Path:
     if override and Path(override).expanduser().is_dir():
         return Path(override).expanduser()
     return Path.cwd()
+
+
+def _folder_problem(saving: bool = False) -> str:
+    """"" unless MNEMOLITH_REPO names a folder (not an unfilled ${...} placeholder) that isn't there or can't be
+    read; then what to tell the user. workdir() and repo_root() still fall back to the current folder for other
+    callers (the dashboard and CLI run in it on purpose), so recall and remember check this first: in Claude
+    Desktop the current folder isn't the person's, and its project would look like "no memories" (on a Mac the
+    first start may not have permission to the folder yet). Reading the folder's first entry is what macOS's
+    folder permission refuses, where only checking that it exists may not be."""
+    value = config.repo_override()
+    if not value:
+        return ""
+    folder = Path(value).expanduser()
+    try:
+        with os.scandir(folder) as entries:
+            next(entries, None)
+        return ""
+    except OSError:
+        pass
+    return hints.folder_unreadable(value, shown_folder(folder), saving)
+
+
+def _old_desktop_entry(saving: bool = False) -> str:
+    """"" unless this server is Claude Desktop's entry from claude_desktop_config.json (MNEMOLITH_SOURCE
+    claude-desktop without MNEMOLITH_EXTENSION, which the extension's manifest sets) while the Mnemolith
+    extension is installed and not turned off. Then Claude sees two memory stores and this one isn't the folder's,
+    so recall and remember answer with a notice instead (an empty answer from here read as "no memories").
+    Unknown (Desktop's extension list unreadable) counts as not installed here: the tools keep working."""
+    if config.SOURCE != "claude-desktop" or config.from_extension():
+        return ""
+    from . import connect
+    ext = connect.claude_desktop_extension()
+    if not ext or ext["installed"] is not True or ext["enabled"] is False:
+        return ""
+    shown = shown_folder(Path(ext["folder"]).expanduser()) if ext["folder"] else "the folder chosen for it"
+    return hints.old_desktop_connection(shown, saving)
+
+
+_OLD_ENTRY_CHECKED = False  # the extension's server looks for the old entry once per session
+
+
+def _old_entry_note() -> str:
+    """For the extension's own server (MNEMOLITH_EXTENSION=1): once per session, whether claude_desktop_config.json
+    still has the old Mnemolith entry, which would give Claude a second memory store. The line to add to recall,
+    or "". Never raises; a check that failed isn't counted, so the next recall tries again."""
+    global _OLD_ENTRY_CHECKED
+    if _OLD_ENTRY_CHECKED or not config.from_extension():
+        return ""
+    try:
+        from . import connect
+        there = connect.claude_desktop_connected()
+    except Exception:
+        return ""
+    _OLD_ENTRY_CHECKED = True
+    return hints.old_connection_also() if there else ""
 
 
 def git_top_of(folder: Path) -> Optional[Path]:
@@ -1277,10 +1377,56 @@ def _brief(text: str, size: int = BRIEF) -> str:
     return flat if len(flat) <= size else flat[:size - 1].rstrip() + "…"
 
 
-def past_versions(project: str, vector: List[str], limit: int = 3) -> List[str]:
+def _links_of(files: str) -> List[str]:
+    """The links a memory's stored "path@hash,path#part@hash" names, without hashes, in order."""
+    return [_split(f.strip())[0] for f in (files or "").split(",") if f.strip()]
+
+
+def _say_links(links: List[str], root: Path) -> str:
+    """Links as a history line says them: plain words in plain mode (the whole of x.pdf, page 1 in x.pdf), else the
+    link syntax (x.pdf, x.pdf#page-1)."""
+    if not links:
+        return "no files"
+    from . import team
+    if hints.plain():
+        return ", ".join(team.plain_link(l, root) if team.split_link(root, l)[1] else f"the whole of {l}"
+                         for l in links)
+    return ", ".join(links)
+
+
+def _same_text_note(old_id: str, old_text: str, current: List[tuple], root: Path) -> str:
+    """When a retired memory says exactly what a current one says (whitespace aside), what differs between them, so
+    the pair doesn't look like a duplicate: how each is linked, or if the links match, that this is the older
+    version. `current` is [(id, text)] the caller already has. The texts are compared first; the engine is asked
+    (MEM.GET, for the links) only for a pair that matches. Best effort: "" on any problem."""
+    try:
+        flat = " ".join(old_text.split())
+        match = next((cid for cid, text in current if cid != old_id and " ".join(text.split()) == flat), None)
+        if match is None:
+            return ""
+        old = run("MEM.GET", old_id)
+        if old is None:
+            return ""
+        old = dict(zip(old[0::2], old[1::2]))
+        new = run("MEM.GET", match)
+        if new is None:
+            return ""
+        new = dict(zip(new[0::2], new[1::2]))
+        before, now = _links_of(old.get("files", "")), _links_of(new.get("files", ""))
+        if before == now:
+            return f"same text and links as the current [{match}]"
+        return (f"linked to {_say_links(before, root)}; the current [{match}] is linked to "
+                f"{_say_links(now, root)}")
+    except Exception:
+        return ""
+
+
+def past_versions(project: str, vector: List[str], limit: int = 3, current: Optional[List[tuple]] = None) -> List[str]:
     """Retired, replaced, or possibly outdated memories close to a query, as brief history: the id, the start of
     the text and what happened, so the AI knows what changed instead of finding out the hard way. At most `limit`;
-    explain_memory gives the whole memory and its history. Best effort: returns [] on any problem."""
+    explain_memory gives the whole memory and its history. `current` is [(id, text)] of current memories the caller
+    already found: one with the same text as a retired one is named, with how the two differ (_same_text_note).
+    Best effort: returns [] on any problem."""
     lines = []
     try:
         hits = []
@@ -1301,7 +1447,8 @@ def past_versions(project: str, vector: List[str], limit: int = 3) -> List[str]:
                 label = f"possibly outdated: {_brief(team.shown_reason(reason, repo_root()))}"
             else:
                 label = f"retired: {_brief(reason)}" if reason else "retired"
-            lines.append(f"[{mid}] \"{_brief(text)}\" ({label})")
+            same = _same_text_note(mid, text, current, repo_root()) if current else ""
+            lines.append(f"[{mid}] \"{_brief(text)}\" ({label}{'; ' + same if same else ''})")
     except Exception:
         return []
     return lines
@@ -1334,6 +1481,14 @@ def _shown(text: str, in_file: bool = False) -> str:
     where = "the full memory is in Mnemolith" if in_file else \
         f"this memory is {len(flat):,} characters; explain_memory shows all of it"
     return flat[:MAX_FACT].rstrip() + f"… (cut: {where})"
+
+
+def _similarity(score) -> str:
+    """The text ' (similarity 0.73)' for a terminal; nothing in plain words, where a number means nothing to
+    the person and Claude would quote it."""
+    if score is None or hints.plain():
+        return ""
+    return f" (similarity {float(score):.2f})"
 
 
 def nearby(project: str, vector: List[str], mem_id: str, related: str = "") -> tuple:
@@ -1376,6 +1531,9 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
         return (f"Not saved: that's {size:,} characters, too long for one memory (the limit is {MAX_FACT:,}). "
                 f"Save the key facts separately, one remember call each, or save a short fact and pass files= with "
                 f"the file that holds the details.")
+    first = _old_desktop_entry(saving=True) or _folder_problem(saving=True) or _starting(saving=True)
+    if first:
+        return first
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed
     if down:
         return down
@@ -1415,7 +1573,7 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
             # The engine matched `related` very closely and recorded a pending conflict, which only
             # resolve_conflict clears (mark_outdated would leave it in list_conflicts), so that's the call offered.
             old = dict(zip(*[iter(run("MEM.GET", related))] * 2))
-            sim = f" (similarity {related_sim:.2f})" if related_sim is not None else ""
+            sim = _similarity(related_sim)
             reply += (f"\nPossible duplicate of [{related}]{sim}: {_shown(old.get('text') or '')}"
                       f"\nIf it says the same thing, or yours updates it, keep one copy: "
                       f"resolve_conflict(\"{mem_id}\", \"{related}\", replaces_old=True). If both are separate "
@@ -1425,7 +1583,7 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
         except Exception:
             shared = []  # team memory never gets in the way of a save
         if close or shared:
-            reply += "".join(f"\nPossible duplicate of [{mid}] (similarity {sc:.2f}): {_shown(text)}"
+            reply += "".join(f"\nPossible duplicate of [{mid}]{_similarity(sc)}: {_shown(text)}"
                              for mid, sc, text in close)
             reply += "".join(f"\nClose team memory: {line}" for line in shared)
             first = close[0][0] if close else shared[0][1:].split("]", 1)[0]  # team lines start "[team:name]"
@@ -1433,7 +1591,7 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
                       f"mark_outdated(\"{mem_id}\", \"duplicate of {first}\").")
         if others:
             reply += "\nRelated existing memories:\n" + "\n".join(
-                f"[{mid}] (similarity {sc:.2f}) {_shown(text)}" for mid, sc, text in others)
+                f"[{mid}]{_similarity(sc)} {_shown(text)}" for mid, sc, text in others)
             reply += (f"\nIf {mem_id} makes any of these no longer true, call replace_memory(old_id, \"{mem_id}\"). "
                       f"Otherwise do nothing.")
         return reply
@@ -1586,17 +1744,23 @@ def recall(query: str, limit: int = 5) -> str:
     The reply names the project and folder it read. Current memories come first. Older ones that were retired,
     replaced, or may be outdated follow as brief history, labeled, so you know what changed: never rely on those
     (explain_memory <id> shows a memory's full history)."""
+    first = _old_desktop_entry() or _folder_problem() or _starting()
+    if first:
+        return first
     try:
         stale = check_staleness()  # so we never hand back a memory whose files changed underneath it
         vector = embed(query)
         hits = run("MEM.SEARCH", project_name(), max(1, min(limit, 20)), "VECTOR", *vector)
     except EngineDown as e:
         return store_down(e)
-    lines = [f"[{mid}] (similarity {float(score):.2f}) {_shown(text)}" for mid, score, text in hits]
+    lines = [f"[{mid}]{_similarity(float(score))} {_shown(text)}" for mid, score, text in hits]
     shared = _team_hits(vector, max(1, min(limit, 20)), config.RELATED_SIMILARITY,
                         [(mid, text) for mid, _score, text in hits])
     if not lines and not shared:
-        lines = ["No current memories match this."]
+        nothing = _nothing_found(project_name())
+        if nothing is None:
+            return hints.still_starting()
+        lines = [nothing]
     on_hold = _team_needs_git() + _team_on_hold() + _team_invite()
     if shared:  # the team's first: they were reviewed, and they're what everyone else's AI is working from
         lines = [TEAM_HEADER] + shared + (["", "Your own memories (only you have these):"] + lines if lines else [])
@@ -1607,7 +1771,8 @@ def recall(query: str, limit: int = 5) -> str:
     if basics:
         lines += ["", "How to build and test this project (comes with every recall):"] + basics
     just_stale = {line.split("]", 1)[0] for line in stale}
-    history = [h for h in past_versions(project_name(), vector) if h.split("]", 1)[0] not in just_stale]
+    history = [h for h in past_versions(project_name(), vector, 3, [(mid, text) for mid, _s, text in hits])
+               if h.split("]", 1)[0] not in just_stale]
     if history:
         lines += ["", HISTORY_HEADER] + history
     # Newly stale memories are work to do (a draft, a confirm), not history, so all of them are listed; each one
@@ -1629,7 +1794,25 @@ def recall(query: str, limit: int = 5) -> str:
     flip = _engine_flip_notice()
     if flip:
         lines += ["", flip]
+    old_entry = _old_entry_note()
+    if old_entry:
+        lines += ["", old_entry]
     return "\n".join([where_from()] + lines)
+
+
+def _nothing_found(project: str) -> Optional[str]:
+    """What recall says when its search found nothing: "no memories yet" only once MEM.LIST confirms the project
+    has no memories in any status; no current ones but older (retired, replaced, outdated) ones are counted as such;
+    else how many current ones didn't match. None if that couldn't be checked (the caller then says "still
+    starting", never something that reads as "no memories")."""
+    try:
+        count = len(run("MEM.LIST", project))  # current (active) memories: the engine's default
+        if count:
+            return hints.none_match(project, count)
+        everything = len(run("MEM.LIST", project, "STATUS", "any"))
+    except Exception:
+        return None
+    return hints.no_current_memories(project, everything) if everything else hints.no_memories_yet(project)
 
 
 _STALE_LINE = re.compile(r"\[(m\d+)\] \"(.*)\" is now marked outdated: (.*)\.", re.S)
@@ -1683,6 +1866,9 @@ def _engine_flip_notice() -> str:
 def explain_memory(memory_id: str) -> str:
     """Show where a memory came from (which tool and session saved it, which files it's linked to)
     and everything that has happened to it since. Use it when a memory looks wrong or surprising."""
+    starting = _starting()
+    if starting:
+        return starting
     if _team_id(memory_id):
         return _team_off() or _explain_team(memory_id)
     try:
@@ -1797,6 +1983,8 @@ def mark_outdated(memory_id: str, reason: str) -> str:
     """Mark a memory as no longer true, with a short reason. It stops counting as current but keeps its
     history. If you know what's true now, save that with remember(..., replaces=<this id>) instead, so
     the next session knows the new fact, not just that the old one is wrong."""
+    if (starting := _starting(saving=True)):
+        return starting
     if _team_id(memory_id):
         name = memory_id.strip().removeprefix("team:")
         return _team_off() or hints.team_change(memory_id, name)
@@ -1818,6 +2006,8 @@ def mark_outdated(memory_id: str, reason: str) -> str:
 def replace_memory(old_id: str, new_id: str) -> str:
     """Retire an older memory because a newer one replaces it (e.g. "we use Postgres" replaced by
     "we migrated to MySQL"). The old memory stops showing up in recall but keeps its history."""
+    if (starting := _starting(saving=True)):
+        return starting
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed
     if down:
         return down
@@ -1841,6 +2031,9 @@ def replace_memory(old_id: str, new_id: str) -> str:
 def check_stale() -> str:
     """Check whether any memory's linked files have changed since it was saved, and retire those
     memories. recall already does this automatically; call it directly after big changes."""
+    first = _folder_problem() or _starting()
+    if first:
+        return first
     try:
         stale = check_staleness()
     except EngineDown as e:
@@ -1859,6 +2052,8 @@ def check_stale() -> str:
 def confirm_memory(memory_id: str) -> str:
     """Mark a memory as still true (e.g. after it was retired because a linked file changed, but the
     fact itself didn't). Re-links it to the current version of its files."""
+    if (starting := _starting(saving=True)):
+        return starting
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed
     if down:
         return down
@@ -1911,10 +2106,17 @@ def memory_block() -> str:
     return "\n".join(lines)
 
 
+NO_FILES_IN_DESKTOP = ("Mnemolith doesn't write notes files into your folder here, so nothing was written. "
+                       "Your memories are kept by Mnemolith itself, and Claude looks them up when it needs them.")
+
+
 def sync_files() -> str:
     """Writes the project's active memories into the managed section of AGENTS.md / CLAUDE.md.
     Only the section between the markers is touched; files that don't exist aren't created, unless
-    neither exists, in which case AGENTS.md is."""
+    neither exists, in which case AGENTS.md is. Never in Claude Desktop: nothing there writes notes files into the
+    person's folder."""
+    if hints.desktop():
+        return NO_FILES_IN_DESKTOP
     root = repo_root()
     block = memory_block()
     targets = [root / name for name in SYNC_FILES if (root / name).exists()] or [root / "AGENTS.md"]
@@ -1941,11 +2143,12 @@ def sync_files() -> str:
     return "\n".join(report)
 
 
-@mcp.tool()
 def sync_to_files() -> str:
     """Write this project's current memories into the managed section of AGENTS.md / CLAUDE.md, so they're
     committed with the code: teammates and tools without Mnemolith see them, and changes show up in reviews.
     Call it when the user asks, or after a batch of new memories."""
+    if hints.desktop():
+        return NO_FILES_IN_DESKTOP
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed
     if down:
         return down
@@ -1956,10 +2159,16 @@ def sync_to_files() -> str:
         return store_down(e)
 
 
+if not hints.desktop():  # Claude Desktop never gets it: nothing there writes AGENTS.md / CLAUDE.md into the folder
+    mcp.tool()(sync_to_files)
+
+
 @mcp.tool()
 def list_conflicts() -> str:
     """List pairs of very similar memories in this project (a possible duplicate or contradiction) that need a
     decision."""
+    if (starting := _starting()):
+        return starting
     try:
         rows = run("MEM.CONFLICTS", project_name())
     except EngineDown as e:
@@ -1967,7 +2176,7 @@ def list_conflicts() -> str:
     if not rows:
         return "No conflicts waiting for review."
     return "\n".join(f"{new_id} \"{_shown(new_text)}\" is a possible duplicate or contradiction of {old_id} "
-                     f"\"{_shown(old_text)}\" (similarity {sim})"
+                     f"\"{_shown(old_text)}\"{'' if hints.plain() else f' (similarity {sim})'}"
                      for new_id, new_text, old_id, old_text, sim in rows) + \
         ("\nFor each pair: if the new one says the same thing, or the old one is no longer true, "
          "resolve_conflict(new_id, old_id, replaces_old=True). If both are true, "
@@ -1979,6 +2188,8 @@ def resolve_conflict(new_id: str, old_id: str, replaces_old: bool) -> str:
     """Settle a possible duplicate or contradiction. replaces_old=True: the new memory replaces the old one (the
     old one is retired), for a duplicate or an outdated fact. replaces_old=False: both are true, keep both. Ask the
     user if you're not sure."""
+    if (starting := _starting(saving=True)):
+        return starting
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed
     if down:
         return down
@@ -2016,6 +2227,9 @@ def list_stale() -> str:
     """List this project's memories that went stale because files they depend on changed, with what changed in
     those files, and whether a fix is already drafted. Then check the files and call propose_fix for each one
     without a draft. The user approves drafts in the dashboard; nothing changes until then."""
+    first = _folder_problem() or _starting()
+    if first:
+        return first
     try:
         from . import mender
         check_staleness()
@@ -2041,6 +2255,8 @@ def propose_fix(memory_id: str, new_text: str = "", reason: str = "", still_true
     reason: what changed and what you checked in the repo; quote only text that's really in the files.
     still_true: True if the change doesn't affect the memory (then leave new_text empty).
     files: repo-relative files the new fact depends on, if different from the old memory's (e.g. after a move)."""
+    if (starting := _starting(saving=True)):
+        return starting
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed
     if down:
         return down
@@ -2103,7 +2319,8 @@ def share_with_team(memory_id: str = "", fact: str = "", files: Optional[List[st
         return str(e)
     except EngineDown as e:
         return store_down(e)
-    return hints.team_shared(mem.id, mem.path.relative_to(root).as_posix(), mem.note)
+    return hints.team_shared(mem.id, mem.path.relative_to(root).as_posix(), mem.note,
+                             index=(root / team.INDEX).exists())
 
 
 @mcp.tool()

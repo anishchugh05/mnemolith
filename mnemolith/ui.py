@@ -594,9 +594,19 @@ def api_team(q, _body) -> dict:
     out["new"] = len(new)
     if out["joined"]:
         team.mark_seen(repo)
-    out["index_outdated"] = team.index_outdated(repo)
+    out["index_outdated"] = team.index_outdated(repo) and (not hints.desktop() or (repo / team.INDEX).exists())
     out["ignored"] = team._ignored(repo)
     return out
+
+
+# Claude Desktop writes no files into the person's folder besides the memories they chose to share (team.py)
+NO_FILES_IN_DESKTOP_TEAM = ("Mnemolith doesn't write team memory files, mnemolith.md or notes files into your folder "
+                            "from Claude Desktop. Use Mnemolith in a terminal or another tool to start a team memory.")
+
+
+def _and_index(repo: Path) -> str:
+    """" and mnemolith.md" for a message about what to commit, unless Claude Desktop didn't write one."""
+    return f" and {team.INDEX}" if (repo / team.INDEX).exists() or not hints.desktop() else ""
 
 
 def api_team_join(_q, body) -> dict:
@@ -604,6 +614,8 @@ def api_team_join(_q, body) -> dict:
     if repo_tools.git_top(repo) is None:
         raise ApiError(409, "This folder isn't in a git repo. Team memory needs one: it's kept as files in the repo, "
                             "so your team gets it with the code. Your own memories work in any folder.")
+    if hints.desktop() and not team.exists(repo):
+        raise ApiError(409, NO_FILES_IN_DESKTOP_TEAM)
     result = team.init(repo)
     return {"message": "Started a team memory in this repo. Commit .mnemolith/team/, mnemolith.md and "
                        ".gitattributes when you're ready."
@@ -637,8 +649,8 @@ def api_team_share(_q, body) -> dict:
     if body.get("stop_asking") is True:
         team.set_warning(False)
     return {"ok": True, "id": mem.id, "path": mem.path.relative_to(repo).as_posix(),
-            "message": f"Shared with your team as {mem.name}. Commit {mem.path.relative_to(repo).as_posix()} and "
-                       f"{team.INDEX} when you're ready." + (f" {mem.note}" if mem.note else "")}
+            "message": f"Shared with your team as {mem.name}. Commit {mem.path.relative_to(repo).as_posix()}"
+                       f"{_and_index(repo)} when you're ready." + (f" {mem.note}" if mem.note else "")}
 
 
 def _team_change(body, change, done: str) -> dict:
@@ -670,7 +682,8 @@ def api_team_edit(_q, body) -> dict:
     except team.TeamError as e:
         raise _team_error(e)
     path = mem.path.relative_to(repo).as_posix()
-    return {"ok": True, "message": f"Changed {mem.name}. Commit {path} and {team.INDEX} so your team gets the new wording."}
+    return {"ok": True, "message": f"Changed {mem.name}. Commit {path}{_and_index(repo)} so your team gets the "
+                                   f"new wording."}
 
 
 def api_team_keep(_q, body) -> dict:
@@ -700,7 +713,10 @@ def api_team_fix(_q, body) -> dict:
 
 
 def api_team_sync(_q, body) -> dict:
-    changed = team.write_index(_team_repo(body))
+    repo = _team_repo(body)
+    if hints.desktop() and not (repo / team.INDEX).exists():
+        raise ApiError(409, NO_FILES_IN_DESKTOP_TEAM)
+    changed = team.write_index(repo)
     return {"message": f"Updated {team.INDEX}. Commit it with your other changes." if changed
             else f"{team.INDEX} is already up to date."}
 
@@ -1099,9 +1115,29 @@ def _close_conflicts_of(project: str, memory_id: str, new_id: str) -> None:
 
 def api_tools(_q, _body) -> dict:
     installed = connect.detected()
-    return {"tools": [{"id": t, "label": connect.LABELS[t], "installed": t in installed,
-                       "connected": connect.CHECKS[t]()} for t in connect.TOOLS],
-            "uninstall": _uninstall_command()}
+    tools = [{"id": t, "label": connect.LABELS[t], "installed": t in installed,
+              "connected": connect.CHECKS[t]()} for t in connect.TOOLS]
+    for tool in tools:
+        if tool["id"] == "claude-desktop":
+            _desktop_via(tool)
+    return {"tools": tools, "uninstall": _uninstall_command()}
+
+
+def _desktop_via(tool: dict) -> None:
+    """How Claude Desktop reaches Mnemolith, for the page: via "extension" (the Mnemolith extension is installed;
+    enabled True/False/None as Desktop's settings say), "unknown" (Desktop's extension list couldn't be read, so
+    the page offers no Connect either), or "config" (our entry in claude_desktop_config.json, or nothing yet).
+    old_entry: our entry is there too, so Claude sees two memory stores; the page offers to remove it."""
+    ext = connect.claude_desktop_extension()
+    tool["old_entry"] = tool["connected"]
+    if not ext:
+        tool["via"] = "config"
+        return
+    tool["via"] = "extension" if ext["installed"] else "unknown"
+    tool["enabled"] = ext["enabled"]
+    tool["folder"] = ext["folder"]
+    tool["folder_name"] = Path(ext["folder"]).name if ext["folder"] else ""
+    tool["installed"] = True
 
 
 def _tool(body) -> str:
@@ -1112,7 +1148,19 @@ def _tool(body) -> str:
 
 
 def api_tool_connect(_q, body) -> dict:
-    done, message = connect.CONNECTORS[_tool(body)]()
+    tool = _tool(body)
+    if tool == "claude-desktop":
+        # Claude Desktop isn't opened in a folder, so the page asks for one: without it, the entry would be the
+        # home folder's "claude-desktop" project, a second, empty memory store next to the person's folder.
+        refusal = connect.desktop_extension_refusal()
+        if refusal:
+            raise ApiError(409, refusal)
+        folder = body.get("folder")
+        if not isinstance(folder, str) or not folder.strip():
+            raise ApiError(400, "Choose the folder Claude Desktop's memories belong to first.")
+        done, message = connect.connect_claude_desktop(folder.strip())
+    else:
+        done, message = connect.CONNECTORS[tool]()
     if not done:
         raise ApiError(409, message)
     return {"message": message}

@@ -120,11 +120,112 @@ def is_private(java: str) -> bool:
         return False
 
 
+# ---------- scratch-run guard ----------
+
+# A scratch or test run must never reach the real engine or the real store. A scratch script once dropped
+# MNEMOLITH_PORT and wrote test memories into the real engine on 7380. So when the run is a scratch/test run, every
+# path that talks to or starts the engine refuses (EngineError) on the default port or the account's real home.
+# A scratch/test run is MNEMOLITH_SCRATCH=1 (testing only), or the fake embedder (MNEMOLITH_EMBEDDER=fake: fake
+# vectors in a real store are always wrong, and it catches a dropped variable). Normal runs are unaffected.
+DEFAULT_PORT = 7380
+
+
+def scratch_run() -> Optional[str]:
+    """Why this run counts as a scratch/test run, or None for a normal run. Read live from the environment."""
+    if config._env("MNEMOLITH_SCRATCH").strip().lower() in ("1", "on", "true", "yes"):  # as the other flags
+        return "MNEMOLITH_SCRATCH is set"
+    if config.FAKE_EMBEDDER:
+        return "MNEMOLITH_EMBEDDER=fake"
+    return None
+
+
+def real_user_home() -> Path:
+    """The account's home folder from the OS, not $HOME (scratch runs fake that). POSIX: the password database.
+    Windows: the profile folder from the shell (SHGetKnownFolderPath). Fails closed: if the OS can't say, it raises
+    EngineError rather than trust USERPROFILE or $HOME, which a scratch run can fake. Only scratch runs call it."""
+    failed = EngineError("Refusing to run in a scratch/test run: the account's real home folder couldn't be found "
+                         "from the OS, so it can't be checked that this run stays out of it.")
+    if os.name == "nt":
+        try:
+            import ctypes
+            guid = ctypes.c_ubyte * 16
+            # FOLDERID_Profile (the user's profile folder), as the bytes of its GUID struct
+            folder = guid(*bytes.fromhex("8f856c5e220e6047" "9afeea3317b67173"))
+            out = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(folder), 0, None, ctypes.byref(out)) == 0:
+                path = out.value
+                ctypes.windll.ole32.CoTaskMemFree(out)
+                if path:
+                    return Path(path)
+        except Exception:
+            pass
+        raise failed
+    try:
+        import pwd
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError, AttributeError):
+        raise failed
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether path is folder or under it. Raises EngineError if that can't be worked out (fails closed)."""
+    try:
+        return Path(os.path.realpath(path)).is_relative_to(os.path.realpath(folder))
+    except (OSError, ValueError):
+        raise EngineError(f"Refusing to run in a scratch/test run: couldn't work out whether {path} is in the "
+                          f"real home {folder}.")
+
+
+REAL_HOME_NAMES = (".mnemolith", ".aether-cache", ".memstore")  # the real store, and the old homes migrate_home may touch
+
+
+def _real_homes() -> list:
+    real = real_user_home()
+    return [real / name for name in REAL_HOME_NAMES]
+
+
+def _real_home_hit(path, homes) -> Optional[Path]:
+    for folder in homes:
+        if _inside(path, folder):
+            return folder
+    return None
+
+
+def check_scratch_home(path, homes=None) -> None:
+    """For writes that don't go through the engine (settings, backups, the model and Java downloads, caches): in a
+    scratch/test run, raises EngineError if this path is in the real home, or if that can't be told. Does nothing in
+    a normal run, which doesn't even look the real home up."""
+    why = scratch_run()
+    if not why:
+        return
+    hit = _real_home_hit(path, homes if homes is not None else _real_homes())
+    if hit:
+        raise EngineError(f"Refusing to write to {path} in a scratch/test run ({why}): it is in the real home {hit}. "
+                          f"Set MNEMOLITH_HOME to a scratch folder.")
+
+
+def check_scratch() -> None:
+    """Raises EngineError when a scratch/test run is about to reach the real engine port or the real home. Checks
+    the home and every path made from it, since a run can change one and not the others."""
+    why = scratch_run()
+    if not why:
+        return
+    if config.PORT == DEFAULT_PORT:
+        raise EngineError(f"Refusing to use port {DEFAULT_PORT}, the real engine's port, in a scratch/test run "
+                          f"({why}). Set MNEMOLITH_PORT to another port, and MNEMOLITH_HOME to a scratch folder.")
+    from . import javart
+    homes = _real_homes()  # looked up once for all the paths
+    for path in (config.HOME, config.DATA_DIR, config.LOG_FILE, config.PID_FILE, config.STAMP_FILE,
+                 config.MODELS_DIR, config.SETTINGS_FILE, javart.JAVA_DIR):
+        check_scratch_home(path, homes)
+
+
 # ---------- talking to the engine ----------
 
 def client(timeout: Optional[float] = None, retries: Optional[int] = None) -> redis.Redis:
     # protocol=2 and no lib_name/lib_version: the engine speaks RESP2 and doesn't implement
     # HELLO or CLIENT SETINFO, which newer redis-py clients send by default
+    check_scratch()
     extra = {}
     if retries is not None:
         from redis.backoff import NoBackoff
@@ -150,6 +251,7 @@ def _port_open(timeout: float = 0.5) -> bool:
 
 def probe() -> Optional[str]:
     """"ours" if our engine answers on the port, "other" if some other program does, None if nothing does."""
+    check_scratch()  # before the quick socket check too
     if not _port_open():
         return None
     # no retries: newer redis-py retries failed connections several times, which on Windows
@@ -377,6 +479,7 @@ def start(wait: float = 60, explicit: bool = False) -> str:
     If the running engine is from an older install, restarts it on the new one (no data is lost:
     every acknowledged write is already on disk). explicit: the person asked for it (`mnemolith start` or `setup`),
     which also restarts an engine of the same version from another engine file (see needs_upgrade)."""
+    check_scratch()  # before anything is spawned or written
     from . import legacy
     moved = legacy.migrate_home()  # first start after the rename from Aether Cache
     if moved:
@@ -474,6 +577,7 @@ def ensure_running() -> None:
     """Starts the engine if it isn't running, or restarts it if it came from an older version (never to go older,
     and never only because the engine file differs: see needs_upgrade). Writes nothing to stdout, which carries the
     MCP protocol when the server calls this."""
+    check_scratch()
     if probe() != "ours" or needs_upgrade():
         start()
 
@@ -493,6 +597,7 @@ def _alive(pid: int) -> bool:
 
 
 def stop() -> str:
+    check_scratch()
     pid = _read_pid()
     if probe() != "ours":
         config.PID_FILE.unlink(missing_ok=True)

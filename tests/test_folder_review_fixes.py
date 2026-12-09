@@ -124,9 +124,15 @@ def chosen(desktop, home):
     return env
 
 
-def test_reconnecting_from_the_dashboard_keeps_claude_desktops_folder(desktop, home):
+def test_the_dashboard_connects_claude_desktop_only_with_a_folder(desktop, home):
+    # Without one, the dashboard used to add the home folder's "claude-desktop" project: a second, empty store
+    # (task 2026-12-09-desktop-b2-fixes, item 2). The page asks for the folder; the entry is left as it was.
     env = chosen(desktop, home)
-    reply = ui.api_tool_connect(None, {"tool": "claude-desktop"})
+    with pytest.raises(ui.ApiError) as refused:
+        ui.api_tool_connect(None, {"tool": "claude-desktop"})
+    assert refused.value.status == 400 and "Choose the folder" in str(refused.value)
+    assert desktop_env(desktop) == env
+    reply = ui.api_tool_connect(None, {"tool": "claude-desktop", "folder": env["MNEMOLITH_REPO"]})
     assert desktop_env(desktop) == env
     assert "project \"notes\"" in reply["message"]
 
