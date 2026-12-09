@@ -286,11 +286,12 @@ def test_a_flip_shows_in_recall(installs, monkeypatch):
                         ("run", lambda *args: []), ("project_name", lambda: "shop"),
                         ("_team_hits", lambda *args: []), ("_team_on_hold", lambda: []),
                         ("_team_invite", lambda: []), ("_setup_memories", lambda *args: []),
-                        ("past_versions", lambda *args: []), ("MENDER_ON", False)):
+                        ("past_versions", lambda *args: []), ("MENDER_ON", False),
+                        ("where_from", lambda: "Project shop (folder ~/shop)")):
         monkeypatch.setattr(server, name, value)
     first, second = server.recall("deploys"), server.recall("deploys")
     assert first.endswith("\n\nTell the user, once: " + hints.engine_flip())
-    assert second == "No current memories match this."
+    assert second == "Project shop (folder ~/shop)\nNo current memories match this."
 
 
 def test_two_upgrades_far_apart_or_by_different_versions_are_not_a_flip(installs):
@@ -445,9 +446,11 @@ def test_a_crash_in_the_dashboard_thread_leaves_the_tools_working(dashboard, mon
                          else []),
                         ("project_name", lambda: "shop"), ("_team_hits", lambda *a: []), ("_team_on_hold", lambda: []),
                         ("_team_invite", lambda: []), ("_team_needs_git", lambda: []),
-                        ("_setup_memories", lambda *a: []), ("past_versions", lambda *a: []), ("MENDER_ON", False)):
+                        ("_setup_memories", lambda *a: []), ("past_versions", lambda *a: []), ("MENDER_ON", False),
+                        ("where_from", lambda: "Project shop (folder ~/shop)")):
         monkeypatch.setattr(server, name, value)
-    assert server.recall("deploys") == "[m1] (similarity 0.91) Deploys go out on Fridays."  # a memory tool still works
+    assert server.recall("deploys") == ("Project shop (folder ~/shop)\n"  # a memory tool still works
+                                        "[m1] (similarity 0.91) Deploys go out on Fridays.")
     second = ADDRESS.search(server.open_dashboard()).group(0)
     assert second != first and len(dashboard["starts"]) == 2  # a fresh dashboard
     status, body = get(second, ADDRESS.search(second).group(2))

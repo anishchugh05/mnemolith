@@ -30,20 +30,21 @@ SESSION = uuid.uuid4().hex[:8]  # each AI tool session starts its own copy of th
 # Shown to the AI by every MCP client, and also written into the tools' own instruction files by
 # `mnemolith connect`, because AI tools otherwise default to their built-in memory.
 INSTRUCTIONS = (
-    "Mnemolith is this project's shared memory, kept across sessions and across AI tools (Claude Code, "
-    "Cursor, Codex), and checked against the code so it never goes stale silently. For project knowledge, use "
-    "its tools instead of any built-in memory, notes file, or memory directory:\n"
-    "- At the start of every task, call recall with a short description of the task.\n"
-    "- When the user asks you to remember, save, or note something about the project, or you learn something "
-    "durable that a future session would need (a convention, a setup gotcha, a decision and its reason), call "
-    "remember. Pass files= with the files the fact depends on, so it's retired automatically when they change. "
-    "Don't save what recall already showed you.\n"
+    "Mnemolith is this project's shared memory, kept across sessions and across AI tools, and checked against the "
+    "files it's linked to, so it doesn't go stale silently. For project knowledge, use its tools instead of any "
+    "built-in memory, notes file, or memory directory:\n"
+    "- Call recall at the start of every task, and when the user asks what you remember or know about this "
+    "project, before answering from your own memory.\n"
+    "- When the user asks you to remember, save, or note something, or you learn something durable that a future "
+    "session would need (a convention, a setup gotcha, a decision and its reason), call remember. Pass files= with "
+    "the files the fact depends on, so it's retired automatically when they change. Don't save what recall already "
+    "showed you.\n"
     "- If a memory turns out to be wrong, call mark_outdated. If a new fact makes an old one untrue, save it with "
     "remember(..., replaces=\"<old id>\") in one call."
 )
 MENDER_INSTRUCTIONS = (
     "\n- Mender is on: memories whose files changed get a drafted fix that the user approves in the dashboard. "
-    "When recall says memories went stale, finish the user's task first; then call list_stale, check the code, "
+    "When recall says memories went stale, finish the user's task first; then call list_stale, check the files, "
     "and call propose_fix for each one without a draft, instead of remember/replace_memory. Nothing changes "
     "until the user approves.")
 
@@ -987,12 +988,19 @@ not_checked = {}  # memory id -> its links to files that aren't downloaded, from
 couldnt_tell = set()  # (memory id, link) among those whose state Windows couldn't give (cloud_state UNSURE)
 
 
-def not_downloaded_note(links_by_memory: dict, unsure=frozenset()) -> List[str]:
-    """How a check explains the files it didn't read: one line per memory and reason."""
+def not_downloaded_note(links_by_memory: dict, unsure=frozenset(), root: Optional[Path] = None) -> List[str]:
+    """How a check explains the files it didn't read: one line per memory and reason. In plain mode a link to a
+    part reads as plain words (team.plain_link)."""
     out = []
+    if links_by_memory and hints.plain():
+        from . import team
+        root = root or repo_root()
+        named = {link: team.plain_link(link, root) for links in links_by_memory.values() for link in links}
+    else:
+        named = {}
     for mid, links in links_by_memory.items():
-        online = [link for link in links if (mid, link) not in unsure]
-        maybe = [link for link in links if (mid, link) in unsure]
+        online = [named.get(link, link) for link in links if (mid, link) not in unsure]
+        maybe = [named.get(link, link) for link in links if (mid, link) in unsure]
         if online:
             out.append(f"[{mid}] wasn't checked against {', '.join(online)}: not downloaded on this computer (kept "
                        f"online only), so it counts as unchanged until it's downloaded.")
@@ -1053,8 +1061,8 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
                 changed.append((link, saved, now))
             if changed:
                 what = ", ".join(what_happened(link, saved, now, root) for link, saved, now in changed)
-                run("MEM.STATUS", mid, "stale", "REASON", f"{what} {FILE_CHANGE}")
-                newly_stale.append(f"[{mid}] \"{_shown(text)}\" is now marked outdated: {what}.")
+                run("MEM.STATUS", mid, "stale", "REASON", f"{what} {FILE_CHANGE}")  # stored as describe says it
+                newly_stale.append(f"[{mid}] \"{_shown(text)}\" is now marked outdated: {team.shown_reason(what, root)}.")
             elif upgrade:
                 _hash_by_content(mid, files, upgrade, as_git)
     return newly_stale
@@ -1191,7 +1199,7 @@ def confirm(memory_id: str, root: Optional[Path] = None) -> Optional[bool]:
             files.append(link)
     files = list(dict.fromkeys(files))
     now = content_hashes(files, root, changing=True)  # a file being written isn't gone: link_files refuses it below
-    gone = [shown_link(link, root) for link in files if now[link] == "missing"]
+    gone = [team.shown_link(link, root) for link in files if now[link] == "missing"]
     if gone:
         raise LinkGone(f"{memory_id} depends on {', '.join(gone)}, which no longer exists. Nothing changed. If the "
                        f"fact is still true, save it again with the right files and replaces=\"{memory_id}\"; if "
@@ -1258,9 +1266,21 @@ def _replace_problem(old_id: str) -> str:
     return ""
 
 
+BRIEF = 100  # how much of an older memory recall's brief history shows; explain_memory shows the rest
+HISTORY_HEADER = ("Older memories, no longer current (brief history: don't rely on them; explain_memory <id> shows "
+                  "the full history):")
+
+
+def _brief(text: str, size: int = BRIEF) -> str:
+    """A memory or reason on one line, cut at about `size` characters with "…"."""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= size else flat[:size - 1].rstrip() + "…"
+
+
 def past_versions(project: str, vector: List[str], limit: int = 3) -> List[str]:
-    """Retired, replaced, or possibly outdated memories close to a query, labeled so the AI knows what
-    changed instead of finding out the hard way. Best effort: returns [] on any problem."""
+    """Retired, replaced, or possibly outdated memories close to a query, as brief history: the id, the start of
+    the text and what happened, so the AI knows what changed instead of finding out the hard way. At most `limit`;
+    explain_memory gives the whole memory and its history. Best effort: returns [] on any problem."""
     lines = []
     try:
         hits = []
@@ -1274,12 +1294,14 @@ def past_versions(project: str, vector: List[str], limit: int = 3) -> List[str]:
             if reason.startswith(TEAM_MOVED):
                 continue  # it was shared with the team, where recall already finds it
             if status == "superseded":
-                label = f"no longer true, {reason}" if reason else "no longer true, replaced by a newer memory"
+                newer = re.match(r"replaced by (m\d+)", reason)
+                label = f"replaced by {newer.group(1)}" if newer else "replaced by a newer memory"
             elif reason.endswith(FILE_CHANGE):
-                label = f"possibly outdated: {reason}; check the code before relying on it"
+                from . import team
+                label = f"possibly outdated: {_brief(team.shown_reason(reason, repo_root()))}"
             else:
-                label = f"no longer true, retired: {reason}" if reason else "no longer true, retired"
-            lines.append(f"[{mid}] \"{_shown(text)}\" ({label})")
+                label = f"retired: {_brief(reason)}" if reason else "retired"
+            lines.append(f"[{mid}] \"{_brief(text)}\" ({label})")
     except Exception:
         return []
     return lines
@@ -1333,12 +1355,12 @@ def nearby(project: str, vector: List[str], mem_id: str, related: str = "") -> t
 
 @core_tool()
 def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", new: bool = False) -> str:
-    """Save a durable fact about this project so future sessions, in any AI tool, know it.
-    Use this, not a built-in memory or notes file, whenever the user asks you to remember something
-    about the project.
+    """Save a durable fact to this project's shared memory, so future sessions, in any AI tool, know it.
+    Use this, not your own built-in memory or a notes file, whenever the user asks you to remember, save or note
+    something about their project, folder or files, and when you learn a durable convention, gotcha or decision.
 
     Good facts: conventions ("we use pnpm, not npm"), setup gotchas ("tests need DOCKER_HOST set"),
-    decisions and their reasons. Not: temporary task details or anything in the code already.
+    decisions and their reasons. Not: temporary task details or anything the files already say.
     One fact per call, a sentence or two (at most 2,000 characters).
     files: repo-relative paths this fact depends on (e.g. ["docker-compose.yml"]), so the memory
     can be flagged when those files change. Any file type works as a whole file (PDF, docx, xlsx, ...). For one
@@ -1556,10 +1578,14 @@ def _not_here(memory_id: str) -> str:
 
 @core_tool()
 def recall(query: str, limit: int = 5) -> str:
-    """Search this project's shared memory by meaning. Call it at the start of every task, and whenever
+    """Search this project's shared memory by meaning: the decisions, conventions, setup notes and other facts
+    about the user's project, folder and files that earlier sessions or other AI tools saved.
+    Call it first, before answering from your own built-in memory, whenever the user asks what you remember or
+    know, or asks about their project, folder or files. Also call it at the start of every task, and whenever
     project-specific knowledge (setup, conventions, past decisions) might matter.
-    Current (active) memories come first. Related memories that were retired, replaced, or may be outdated
-    are listed after them, labeled, so you know what changed: never rely on those."""
+    The reply names the project and folder it read. Current memories come first. Older ones that were retired,
+    replaced, or may be outdated follow as brief history, labeled, so you know what changed: never rely on those
+    (explain_memory <id> shows a memory's full history)."""
     try:
         stale = check_staleness()  # so we never hand back a memory whose files changed underneath it
         vector = embed(query)
@@ -1583,23 +1609,62 @@ def recall(query: str, limit: int = 5) -> str:
     just_stale = {line.split("]", 1)[0] for line in stale}
     history = [h for h in past_versions(project_name(), vector) if h.split("]", 1)[0] not in just_stale]
     if history:
-        lines += ["", "Related memories that are no longer current (don't rely on them; they show what changed):"] + history
+        lines += ["", HISTORY_HEADER] + history
+    # Newly stale memories are work to do (a draft, a confirm), not history, so all of them are listed; each one
+    # short, as in the brief history. list_stale (or explain_memory) shows them whole.
+    brief_stale = [_brief_stale(line) for line in stale]
     if stale and MENDER_ON:
         _refresh_drafts()
         lines += ["", "These memories were just retired because files they depend on changed. Mender drafts fixes "
                       "for the user to approve: call list_stale to see what changed, and propose_fix for any without "
-                      "a draft:"] + stale
+                      "a draft:"] + brief_stale
     if MENDER_ON:
         waiting = _waiting_fixes()
         if waiting:
             lines += ["", hints.fixes_waiting(waiting)]
     if stale and not MENDER_ON:
         lines += ["", "These memories were just retired because files they depend on changed. If one is still "
-                      "true, call confirm_memory; if it's wrong, save the corrected fact with remember:"] + stale
+                      "true, call confirm_memory; if it's wrong, save the corrected fact with remember "
+                      "(explain_memory <id> shows one whole):"] + brief_stale
     flip = _engine_flip_notice()
     if flip:
         lines += ["", flip]
-    return "\n".join(lines)
+    return "\n".join([where_from()] + lines)
+
+
+_STALE_LINE = re.compile(r"\[(m\d+)\] \"(.*)\" is now marked outdated: (.*)\.", re.S)
+
+
+def _brief_stale(line: str) -> str:
+    """A check_staleness line ('[m1] "<text>" is now marked outdated: <what>.') for recall: the text and what
+    changed each cut at about BRIEF characters, like the brief history. Any other line is kept as it is."""
+    m = _STALE_LINE.fullmatch(line)
+    if not m:
+        return line
+    return f"[{m.group(1)}] \"{_brief(m.group(2))}\" is now marked outdated: {_brief(m.group(3))}."
+
+
+def shown_folder(folder: Path) -> str:
+    """A folder as a reply names it: "~/code/shop" (a terminal's way), or in plain mode the folder “code/shop” in
+    your home folder."""
+    try:
+        inside = folder.resolve().relative_to(Path.home().resolve())
+    except (OSError, ValueError, RuntimeError):
+        inside = None
+    if not hints.plain():
+        return "~" if inside == Path(".") else f"~{os.sep}{inside}" if inside is not None else str(folder)
+    if inside == Path("."):
+        return "your home folder"
+    return f"the folder “{inside}” in your home folder" if inside is not None else f"the folder “{folder}”"
+
+
+def where_from() -> str:
+    """recall's first line: the project it read and that project's folder, so the user knows which memories these
+    are (a folder opened in Claude Desktop is its own project, m1707)."""
+    name, folder = project_name(), repo_root()
+    if hints.plain():
+        return f"Project “{name}”, from {shown_folder(folder)}."
+    return f"Project {name} (folder {shown_folder(folder)})"
 
 
 _flip_told = False
@@ -1629,6 +1694,8 @@ def explain_memory(memory_id: str) -> str:
     if r is None:
         return f"No memory with id {memory_id}."
     d = dict(zip(r[0::2], r[1::2]))
+    if hints.plain():
+        return _explain_plain(d)
     lines = [f"{d['id']}: \"{d['text']}\"",
              f"status: {d['status']}, project: {d['project']}",
              f"saved by: {d['source']}" + (f" (session {d['session']})" if d["session"] else ""),
@@ -1636,6 +1703,48 @@ def explain_memory(memory_id: str) -> str:
     lines += _not_downloaded_lines(d["files"])
     lines += ["history:"]
     lines += [f"  {when(t)}  {event}" + (f": {details}" if details else "") for t, event, details in d["history"]]
+    return "\n".join(lines)
+
+
+def _plain_links(files: str, root: Path) -> str:
+    """"a.py@<hash>,plan.docx#Pricing@c1-…" (stored, or as the engine's history joins them) in plain words, no
+    hashes: "a.py, section “Pricing” in plan.docx"."""
+    from . import team
+    links = [_split(f.strip())[0] for f in files.split(",") if f.strip()]
+    return ", ".join(team.plain_link(link, root) for link in links)
+
+
+def _plain_details(event: str, details: str, root: Path) -> str:
+    """One history entry's details in plain words: links without hashes (the engine writes "linked to <links>" when
+    a memory is created and "to <links> (reason)" when it's re-linked), no session ids, stale reasons as
+    team.plain_reason says them."""
+    from . import team
+    details = re.sub(r" \(session [^)]*\)", "", details)
+    if event == "created" and ", linked to " in details:
+        by, _, files = details.partition(", linked to ")
+        return f"{by}, linked to {_plain_links(files, root)}"
+    if event == "created" and details.startswith("linked to "):
+        return "linked to " + _plain_links(details[len("linked to "):], root)
+    if event == "re-linked" and details.startswith("to "):
+        files, why = details[3:], ""
+        if files.endswith(")") and " (" in files:
+            files, _, why = files[:-1].partition(" (")
+        return f"to {_plain_links(files, root)}" + (f" ({team.plain_reason(why, root)})" if why else "")
+    return team.plain_reason(details, root)
+
+
+def _explain_plain(d: dict) -> str:
+    """explain_memory in plain words (hints.plain): the same facts, with links as plain words and no hashes or
+    session ids."""
+    root = repo_root()
+    lines = [f"{d['id']}: \"{d['text']}\"",
+             f"status: {d['status']}, project: {d['project']}",
+             f"saved by: {d['source']}",
+             f"linked files: {_plain_links(d['files'], root) or 'none'}"]
+    lines += _not_downloaded_lines(d["files"])
+    lines += ["history:"]
+    lines += [f"  {when(t)}  {event}" + (f": {_plain_details(event, details, root)}" if details else "")
+              for t, event, details in d["history"]]
     return "\n".join(lines)
 
 
@@ -1663,6 +1772,16 @@ def _explain_team(memory_id: str) -> str:
     if mem is None:
         return f"No team memory with id {memory_id}."
     what = team.changed(mem, root)
+    if hints.plain():
+        what = [team.plain_reason(w, root) for w in what]
+        return "\n".join([
+            f"{mem.id}: \"{mem.one_line}\"",
+            f"a team memory, shared with everyone on this repo: {mem.path.relative_to(root).as_posix()}",
+            f"status: {mem.status}" + (f", possibly outdated: {', '.join(what)} since it was confirmed" if what else ""),
+            f"written by: {mem.meta.get('author') or 'unknown'}" + (f" on {mem.meta['created']}" if mem.meta.get("created") else ""),
+            f"linked files: {', '.join(team.plain_link(p, root) for p, _ in mem.files) or 'none'}",
+            *_not_downloaded_lines(",".join(p for p, _ in mem.files), root),
+            "Its history is the history of that file in git."])
     return "\n".join([
         f"{mem.id}: \"{mem.one_line}\"",
         f"a team memory, shared with everyone on this repo: {mem.path.relative_to(root).as_posix()}",
@@ -1895,14 +2014,24 @@ def _waiting_fixes() -> int:
 
 def list_stale() -> str:
     """List this project's memories that went stale because files they depend on changed, with what changed in
-    those files, and whether a fix is already drafted. Then check the code and call propose_fix for each one
+    those files, and whether a fix is already drafted. Then check the files and call propose_fix for each one
     without a draft. The user approves drafts in the dashboard; nothing changes until then."""
     try:
         from . import mender
         check_staleness()
-        return mender.describe_stale(project_name(), repo_root())
+        root = repo_root()
+        reply = mender.describe_stale(project_name(), root)
     except EngineDown as e:
         return store_down(e)
+    if not hints.plain():
+        return reply
+    from . import team
+    # Plain words for the links in the lines Mender writes about a memory ("  Why stale: ...", "  <link>: changed;
+    # ..."), which start with two spaces. A memory's own text ("[m1] ..."), a draft's text ("  A draft is already
+    # waiting ...") and a diff's lines (four spaces) are the user's, the AI's and the files' words, kept as they are.
+    return "\n".join(team.plain_reason(line, root)
+                     if re.match(r"  \S", line) and not line.startswith("  A draft is already waiting") else line
+                     for line in reply.split("\n"))
 
 
 def propose_fix(memory_id: str, new_text: str = "", reason: str = "", still_true: bool = False,

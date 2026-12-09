@@ -73,10 +73,10 @@ def java_download_failed(reason: str) -> str:
 
 
 def port_taken(port: int) -> str:
-    if plain():
-        return (f"Port {port} is already used by another program (maybe a real Redis), so Mnemolith's engine can't "
-                f"start. Close that program, then try again. If you need it running, tell us at "
-                f"{config.CONTACT_URL}")
+    if plain():  # no port number: it means nothing to someone without a terminal
+        return (f"Another program on this computer (maybe a real Redis) is already using the connection Mnemolith's "
+                f"engine needs, so the engine can't start. Close that program, then try again. If you need it "
+                f"running, tell us at {config.CONTACT_URL}")
     return (f"Port {port} is already used by another program (maybe a real Redis). "
             f"Pick a different port for Mnemolith: set MNEMOLITH_PORT (e.g. export MNEMOLITH_PORT={port + 10}), "
             f"then run `mnemolith setup` again so your AI tools use it too.")
@@ -168,7 +168,11 @@ def _dashboard_stops() -> str:
 
 
 def dashboard_opened(url: str) -> str:
-    """open_dashboard, after the browser was asked to open it."""
+    """open_dashboard, after the browser was asked to open it. In plain words without its address, which only shows
+    a port number and a token: the page is already open. When the browser can't be opened, dashboard_not_opened
+    still gives the address, because then the person needs it."""
+    if plain():
+        return f"Opened the Mnemolith dashboard in the default browser.\n{_dashboard_stops()}"
     return f"Opened the Mnemolith dashboard in the default browser: {url}\n{_dashboard_stops()}"
 
 

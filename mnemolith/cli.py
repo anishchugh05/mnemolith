@@ -102,7 +102,7 @@ def cmd_setup(args) -> int:
     return 0
 
 
-MENDER_PITCH = ("Mender (optional): when a code change makes a memory stale, Mender drafts the corrected memory\n"
+MENDER_PITCH = ("Mender (optional): when a file a memory depends on changes, Mender drafts the corrected memory\n"
                 "         for you to approve in the dashboard. Simple changes are drafted on your machine by plain rules;\n"
                 "         your AI tool drafts the rest. No API key, nothing extra to install, and nothing changes until\n"
                 "         you approve it.")
@@ -162,7 +162,7 @@ def cmd_mender(args) -> int:
     mender.set_enabled(on)
     refreshed = connect.refresh_instructions()
     print(f"Mender is {'on' if on else 'off'}." + (
-        " When code changes make a memory stale, you'll find a drafted fix next to it in `mnemolith ui`.\n"
+        " When a file changes and makes a memory stale, you'll find a drafted fix next to it in `mnemolith ui`.\n"
         "Your AI tools offer to draft fixes too, from their next session (restart any that are open)." if on else
         " Stale memories still show up in `mnemolith ui`; you decide them yourself."))
     if refreshed:
