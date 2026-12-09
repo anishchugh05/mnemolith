@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+import mnemolith
 from mnemolith import cli, config, engine, hints, server, ui
 
 ADDRESS = re.compile(r"http://127\.0\.0\.1:(\d+)/#token=([\w-]+)")
@@ -303,10 +304,47 @@ def test_two_upgrades_far_apart_or_by_different_versions_are_not_a_flip(installs
 
 
 def test_the_flip_message_names_no_command_in_claude_desktop(installs, desktop):
-    text = hints.engine_flip()
-    assert says_no_command(text) and "uv tool" not in text
-    assert "https://mnemolith.dev/install.html" in text
+    for version in ("0.5.0", "0.5.0b1"):
+        text = hints.engine_flip(version)
+        assert says_no_command(text) and "uv tool" not in text and "pip install" not in text, version
+    assert "https://mnemolith.dev/install.html" in hints.engine_flip("0.5.0")
     assert says_no_command(hints.newer_engine("0.6.0", "0.5.0"))
+
+
+@pytest.mark.parametrize("mode", ["terminal", "desktop"])
+def test_the_flip_message_asks_for_the_same_version_everywhere(mode, request):
+    request.getfixturevalue(mode)
+    for version in ("0.5.0", "0.5.0b1"):
+        assert "Every copy of Mnemolith on this computer should be the same version" in hints.engine_flip(version)
+
+
+@pytest.mark.parametrize("mode", ["terminal", "desktop"])
+def test_for_a_stable_version_the_flip_message_keeps_the_upgrade_advice(mode, request):
+    request.getfixturevalue(mode)
+    text = hints.engine_flip("0.5.0")
+    assert "https://mnemolith.dev/install.html" in text and "==" not in text and "remove it" not in text
+    if mode == "terminal":
+        assert "`uv tool upgrade mnemolith`" in text
+
+
+@pytest.mark.parametrize("mode", ["terminal", "desktop"])
+@pytest.mark.parametrize("version, kind", [("0.5.0b1", "beta"), ("0.5.0a2", "alpha"),
+                                           ("0.5.0rc1", "release candidate")])
+def test_for_a_pre_release_the_flip_message_names_the_exact_version(mode, version, kind, request):
+    # plain upgrades, the installer and the Claude Code plugin all stay on the stable release, so none of them helps
+    request.getfixturevalue(mode)
+    text = hints.engine_flip(version)
+    assert f"mnemolith=={version}" in text
+    assert "uv tool upgrade" not in text and "pip upgrade" not in text and "install.html" not in text
+    assert "--pre" not in text
+    assert f"don't use the Claude Code plugin while testing the {kind}, or remove it." in text
+    if mode == "terminal":
+        assert f"`uv tool install mnemolith=={version}`" in text and f"`pip install mnemolith=={version}`" in text
+
+
+def test_the_flip_message_follows_this_installs_version():
+    assert hints.engine_flip() == hints.engine_flip(mnemolith.__version__)
+    assert hints.engine_flip("0.5.0b1") != hints.engine_flip("0.5.0")
 
 
 def test_stop_and_status_work_with_the_new_stamp(installs, capsys):

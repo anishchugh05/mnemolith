@@ -6,7 +6,9 @@ From a terminal (the CLI, Claude Code, Cursor, Codex) the messages name the comm
 the same message says what to do in plain words, and links only pages that exist on mnemolith.dev.
 Each function returns the whole message, so the terminal wording stays exactly as it was.
 """
-from . import config
+import re
+
+from . import __version__, config
 
 TEAM_PAGE = "https://mnemolith.dev/team.html#start"
 INSTALL_PAGE = "https://mnemolith.dev/install.html"
@@ -94,17 +96,44 @@ def old_engine() -> str:
             "(it restarts an engine left running by an older version, keeping every memory), then try again.")
 
 
-def engine_flip() -> str:
+_PRE_RELEASES = {"a": "alpha", "b": "beta", "rc": "release candidate"}
+
+
+def _pre_release(version: str):
+    """"beta" for 0.5.0b1 (likewise "alpha", "release candidate"), None for a stable version. The same aN/bN/rcN
+    forms scripts/bump_version.py accepts."""
+    match = re.fullmatch(r"\d+(?:\.\d+)*(a|b|rc)\d+", version.strip())
+    return _PRE_RELEASES[match.group(1)] if match else None
+
+
+def engine_flip(version: str = __version__) -> str:
     """When an older install keeps taking the engine back (engine._note_upgrade). Versions up to 0.4.5 restart
-    any engine they didn't start themselves, whichever version is newer, so only updating that copy ends it."""
+    any engine they didn't start themselves, whichever version is newer, so only updating that copy ends it.
+    Plain upgrades, the installer and the Claude Code plugin stay on stable releases, so for a pre-release this
+    names the exact version instead."""
+    start = ("Another, older copy of Mnemolith on this computer keeps restarting the engine with its own version, "
+             "so the two take turns restarting it. Every copy of Mnemolith on this computer should be the same "
+             "version")
+    kind = _pre_release(version)
     if plain():
-        return ("Another, older copy of Mnemolith on this computer (for example one installed for the command line "
-                "or for another AI app) keeps restarting Mnemolith's engine with its own version, so the two take "
-                f"turns restarting it. Updating that copy stops this: {INSTALL_PAGE} shows how to install Mnemolith.")
-    return ("Another, older copy of Mnemolith on this computer keeps restarting the engine with its own version, "
-            "so the two take turns restarting it. Update that copy to stop this: the installer at "
-            f"{INSTALL_PAGE} upgrades a copy it installed, or run `uv tool upgrade mnemolith` (or your pipx or pip "
-            "upgrade) for a copy installed another way.")
+        start = ("Another, older copy of Mnemolith on this computer (for example one installed for the command line, "
+                 "for another AI app, or the Claude Code plugin) keeps restarting Mnemolith's engine with its own "
+                 "version, so the two take turns restarting it. Every copy of Mnemolith on this computer should be "
+                 "the same version")
+        if kind:
+            return (f"{start}. This one is the {kind} {version}, which ordinary updates and the installer on "
+                    f"mnemolith.dev don't give, so that copy needs exactly this version installed in it: "
+                    f"mnemolith=={version}. The Claude Code plugin stays on the stable version during a {kind}: "
+                    f"don't use the Claude Code plugin while testing the {kind}, or remove it.")
+        return f"{start}: updating that copy stops this. {INSTALL_PAGE} shows how to install Mnemolith."
+    if kind:
+        return (f"{start}. This one is the {kind} {version}, and plain upgrades and the installer stay on the stable "
+                f"release, so install this exact version in that copy: `uv tool install mnemolith=={version}` or "
+                f"`pip install mnemolith=={version}`. The Claude Code plugin stays on the stable version during a "
+                f"{kind}: don't use the Claude Code plugin while testing the {kind}, or remove it.")
+    return (f"{start}: update that copy to stop this. The installer at {INSTALL_PAGE} upgrades a copy it "
+            "installed, or run `uv tool upgrade mnemolith` (or your pipx or pip upgrade) for a copy installed another "
+            "way.")
 
 
 def newer_engine(engine_version: str, ours: str) -> str:
