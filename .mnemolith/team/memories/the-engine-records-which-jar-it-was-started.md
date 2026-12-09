@@ -3,7 +3,8 @@ mnemolith: 1
 status: active
 author: Anish Chugh
 created: 2026-11-12
+edited: 2026-12-08 by Anish Chugh (suggested by Claude Code)
 files:
-  - mnemolith/engine.py@d92b15ccf687
+  - mnemolith/engine.py@bdf04303feb5
 ---
-The engine records which jar it was started from (sha256 fingerprint in ~/.mnemolith/engine.version). ensure_running restarts it when the installed jar's fingerprint differs, so a rebuilt jar takes effect without stopping the engine by hand.
+The engine records which version and which jar it was started from (the version plus a sha256 fingerprint of the jar, in ~/.mnemolith/engine.version). Newer wins: an AI tool's session or the dashboard restarts the engine Mnemolith started only when this install is a newer version than the one that started it (e.g. after `uv tool upgrade mnemolith`); `mnemolith start` or `setup` also restart it for the same version with a different jar (a development build). It never restarts onto an older version, and engines Mnemolith didn't start are left alone.
