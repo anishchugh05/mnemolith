@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 import mnemolith
 from mnemolith import server
@@ -72,11 +73,34 @@ def test_semver_refuses_what_isnt_a_release_version(bad):
         bump_version.semver(bad)
 
 
-def test_the_pin_the_manifest_and_the_lock_agree_with_the_package():
-    release = build_mcpb.version()
-    assert release == mnemolith.__version__
-    assert build_mcpb.disagreements(release) == []
-    assert manifest()["version"] == bump_version.semver(release)
+def extension_version(folder: Path = EXTENSION) -> str:
+    """The one version the extension says it is: its pin, its project version and its lock must agree on it."""
+    pin = build_mcpb.field(folder / "pyproject.toml", r'^dependencies = \["mnemolith==(.+?)"\]$')
+    own = build_mcpb.field(folder / "pyproject.toml", r'^version = "(.+?)"$')
+    in_lock = build_mcpb.locked((folder / "uv.lock").read_text(encoding="utf-8"))
+    assert pin == own == in_lock, f"pin {pin}, project version {own}, uv.lock {in_lock}"
+    return pin
+
+
+def lag_problems(package: str, folder: Path = EXTENSION) -> list:
+    """What's wrong with the extension in `folder`, next to a package at version `package`. Empty when fine."""
+    try:
+        version = extension_version(folder)
+    except AssertionError as e:
+        return [str(e)]
+    found = []
+    shown = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["version"]
+    if shown != bump_version.semver(version):
+        found.append(f"manifest {shown}, not {bump_version.semver(version)}")
+    if Version(version) > Version(package):
+        found.append(f"extension {version} is newer than the package {package}")
+    return found
+
+
+def test_the_pin_the_manifest_and_the_lock_agree_with_each_other_and_do_not_pass_the_package():
+    """The extension moves in phase 2 of a release, once PyPI has it, so it may lag behind the package."""
+    assert build_mcpb.version() == mnemolith.__version__
+    assert lag_problems(mnemolith.__version__) == []
     assert (EXTENSION / ".python-version").read_text(encoding="utf-8").strip() == "3.12"
     assert 'requires-python = "==3.12.*"' in (EXTENSION / "pyproject.toml").read_text(encoding="utf-8")
 
@@ -84,9 +108,33 @@ def test_the_pin_the_manifest_and_the_lock_agree_with_the_package():
 def test_a_pin_that_drifted_is_reported(tmp_path):
     for name in ("pyproject.toml", "manifest.json", "uv.lock"):
         shutil.copy(EXTENSION / name, tmp_path / name)
-    found = build_mcpb.disagreements("0.5.0b2", tmp_path)
+    found = build_mcpb.disagreements("9.9.9b9", tmp_path)  # a release the extension is never on
     assert len(found) == 4  # the pin, the project's version, the manifest and the lock
-    assert any("0.5.0-beta.2" in f for f in found) and any("uv lock" in f for f in found)
+    assert any("9.9.9-beta.9" in f for f in found) and any("uv lock" in f for f in found)
+
+
+def extension_copy(tmp_path: Path, version: str, manifest_version: str) -> Path:
+    """A copy of the extension's files, moved to `version` (pin, project version, lock) and `manifest_version`."""
+    folder = tmp_path / "desktop-extension"
+    folder.mkdir(parents=True)
+    for name in ("pyproject.toml", "manifest.json", "uv.lock"):
+        shutil.copy(EXTENSION / name, folder / name)
+    current = extension_version()
+    for name in ("pyproject.toml", "uv.lock"):
+        text = (folder / name).read_text(encoding="utf-8")
+        (folder / name).write_text(text.replace(current, version), encoding="utf-8")
+    m = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    m["version"] = manifest_version
+    (folder / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    return folder
+
+
+def test_an_extension_that_lags_is_fine_but_one_ahead_of_the_package_or_out_of_step_is_not(tmp_path):
+    assert lag_problems("0.5.0b2", extension_copy(tmp_path / "a", "0.5.0b1", "0.5.0-beta.1")) == []
+    assert lag_problems("0.5.0b2", extension_copy(tmp_path / "b", "0.5.0b2", "0.5.0-beta.2")) == []
+    assert lag_problems("0.5.0", extension_copy(tmp_path / "c", "0.5.0b2", "0.5.0-beta.2")) == []  # b2 < final
+    assert lag_problems("0.5.0b1", extension_copy(tmp_path / "d", "0.5.0b2", "0.5.0-beta.2")) != []  # ahead
+    assert lag_problems("0.5.0b2", extension_copy(tmp_path / "e", "0.5.0b2", "0.5.0-beta.1")) != []  # manifest off
 
 
 def test_the_folder_becomes_mnemolith_repo_and_desktop_mode_is_on():
@@ -146,7 +194,7 @@ def bump(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
 def test_the_extension_bump_moves_the_pin_and_the_manifest_and_takes_a_pre_release(tmp_path):
     repo = scratch_repo(tmp_path)
-    old = mnemolith.__version__
+    old = extension_version()  # the extension may lag the package, so start from what it says
     before = {p: (repo / p).read_text(encoding="utf-8") for p in ("pyproject.toml", "desktop-extension/.python-version")}
     done = bump(repo, "0.5.0rc1", "--extension")
     assert done.returncode == 0, done.stdout + done.stderr
@@ -169,7 +217,7 @@ def test_the_extension_bump_moves_the_pin_and_the_manifest_and_takes_a_pre_relea
 
 def test_the_extension_bump_fixes_a_value_that_drifted_even_when_the_pin_is_right(tmp_path):
     repo = scratch_repo(tmp_path)
-    release = mnemolith.__version__
+    release = extension_version()  # the extension may lag the package
     manifest_file = repo / "desktop-extension/manifest.json"
     right = manifest_file.read_text(encoding="utf-8")
     manifest_file.write_text(right.replace(f'"version": "{bump_version.semver(release)}"', '"version": "0.0.1"'),
