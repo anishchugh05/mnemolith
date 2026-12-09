@@ -14,6 +14,7 @@ No engine, no Java, no network: the engine is an in-memory stand-in (test_deskto
 tmp folder. Run with `python -m pytest tests`.
 """
 import asyncio
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -109,12 +110,24 @@ def quiet_recall(monkeypatch):
         monkeypatch.setattr(server, name, value)
 
 
+def set_home(monkeypatch, path):
+    """Make `path` the home folder the way each OS reads it: Path.home() uses HOME on Mac and Linux, and USERPROFILE
+    on Windows (where HOME is ignored, and the temp folder lies under the real home)."""
+    monkeypatch.setenv("HOME", str(path))
+    monkeypatch.setenv("USERPROFILE", str(path))
+    assert Path.home() == Path(path)
+
+
+# The folder below the home folder, written with this OS's separator, as replies show it ("code\checkout-service" on
+# Windows).
+CODE = os.path.join("code", "checkout-service")
+
+
 @pytest.fixture
 def home_folder(tmp_path, monkeypatch):
     """A folder ~/code/checkout-service, opened as Claude Desktop opens a folder (MNEMOLITH_REPO, no project
     name: the project is the folder's name, m1707)."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    set_home(monkeypatch, tmp_path)
     folder = tmp_path / "code" / "checkout-service"
     folder.mkdir(parents=True)
     monkeypatch.chdir(folder)
@@ -127,24 +140,24 @@ def home_folder(tmp_path, monkeypatch):
 
 def test_recall_names_the_project_and_folder_for_a_terminal(quiet_recall, home_folder, terminal):
     assert server.repo_root() == home_folder and server.project_name() == "checkout-service"
-    assert server.recall("anything") == "Project checkout-service (folder ~/code/checkout-service)\n" \
+    assert server.recall("anything") == f"Project checkout-service (folder ~{os.sep}{CODE})\n" \
                                          "No current memories match this."
 
 
 def test_recall_names_the_project_and_folder_in_plain_words_in_claude_desktop(quiet_recall, home_folder, desktop,
                                                                              monkeypatch):
     reply = server.recall("anything")
-    assert reply == ("Project “checkout-service”, from the folder “code/checkout-service” in your home folder.\n"
+    assert reply == (f"Project “checkout-service”, from the folder “{CODE}” in your home folder.\n"
                      "No current memories match this.")
     monkeypatch.setattr(server, "run", lambda *a: [("m1", "0.91", "Deploys go out on Fridays.")]
                         if a[0] == "MEM.SEARCH" else [])
     assert server.recall("deploys").split("\n") == [
-        "Project “checkout-service”, from the folder “code/checkout-service” in your home folder.",
+        f"Project “checkout-service”, from the folder “{CODE}” in your home folder.",
         "[m1] (similarity 0.91) Deploys go out on Fridays."]
 
 
 def test_the_folder_is_named_as_it_is_outside_the_home_folder(tmp_path, monkeypatch, terminal):
-    monkeypatch.setenv("HOME", str(tmp_path / "someone"))
+    set_home(monkeypatch, tmp_path / "someone")
     elsewhere = tmp_path / "shared" / "plans"
     assert server.shown_folder(elsewhere) == str(elsewhere)
     assert server.shown_folder(tmp_path / "someone") == "~"
@@ -155,7 +168,7 @@ def test_the_folder_is_named_as_it_is_outside_the_home_folder(tmp_path, monkeypa
 
 def test_a_named_project_keeps_its_name_in_the_header(quiet_recall, home_folder, terminal, monkeypatch):
     monkeypatch.setenv("MNEMOLITH_PROJECT", "claude-desktop")
-    assert server.recall("x").split("\n")[0] == "Project claude-desktop (folder ~/code/checkout-service)"
+    assert server.recall("x").split("\n")[0] == f"Project claude-desktop (folder ~{os.sep}{CODE})"
 
 
 # ---------- (6) current memories first, older ones as brief history ----------
@@ -265,6 +278,9 @@ def folder(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "FAKE_EMBEDDER", True)
     monkeypatch.setattr(config, "HOME", tmp_path / "home")
     monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "home" / "settings.json")
+    # a home folder of its own, so the project folder is outside it on every OS (on Windows the temp folder is
+    # otherwise under the real home)
+    set_home(monkeypatch, tmp_path / "user")
     monkeypatch.setattr(team, "_vectors", None)
     for var in ("MNEMOLITH_REPO", "MEMORY_REPO", "MNEMOLITH_PROJECT", "MEMORY_PROJECT", "MNEMOLITH_PORT",
                 "MNEMOLITH_HOME", "GIT_DIR"):
