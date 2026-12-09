@@ -830,6 +830,11 @@ Once the release is on PyPI, point the Claude Code plugin at it: `python3 script
 run `uv lock` in `plugin/`, then commit and push.
 The plugin can't move first, because its lockfile needs the new release to exist.
 
+The Claude Desktop extension (`desktop-extension/`) moves the same way, once the release is on PyPI, and it takes
+pre-releases too: `python3 scripts/bump_version.py 0.5.0b1 --extension` sets its pin and its manifest version (in
+semver, `0.5.0-beta.1`). Then run `uv lock` in `desktop-extension/`, and `python3 scripts/build_mcpb.py` to build
+`dist/mnemolith-0.5.0b1.mcpb` (it needs Node.js for `npx`). A plain bump leaves the extension alone.
+
 The [release workflow](.github/workflows/release.yml) checks the versions match, builds and smoke-tests the package,
 publishes it to PyPI and the MCP Registry, and creates the GitHub Release.
 

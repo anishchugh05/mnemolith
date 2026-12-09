@@ -31,6 +31,7 @@ artifacts = ["mnemolith/engine/mnemolith-engine.jar"]  # *.jar is gitignored; sh
 
 [tool.hatch.build.targets.sdist]
 include = ["mnemolith", "README.md", "LICENSE", "pyproject.toml"]
+exclude = ["/desktop-extension"]  # the Claude Desktop extension is built on its own (scripts/build_mcpb.py)
 artifacts = ["mnemolith/engine/mnemolith-engine.jar"]
 
 [tool.uv]

@@ -3,6 +3,7 @@
     python scripts/bump_version.py 0.4.0            # the package, server.json and the website
     python scripts/bump_version.py 0.5.0b1          # a pre-release (aN, bN, rcN): the same, minus the website
     python scripts/bump_version.py 0.4.0 --plugin   # the Claude Code plugin, once 0.4.0 is on PyPI
+    python scripts/bump_version.py 0.5.0b1 --extension  # the Claude Desktop extension, once 0.5.0b1 is on PyPI
     python scripts/bump_version.py 0.4.0 --eval     # the version the evaluation installs, before an eval run
 
 It only rewrites version numbers, prints each file it changed, and changes nothing else. Review with `git diff`.
@@ -15,10 +16,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = re.compile(r"^\d+\.\d+\.\d+((a|b|rc)\d+)?$")
+PRE_NAMES = {"a": "alpha", "b": "beta", "rc": "rc"}
+EXTENSION = ROOT / "desktop-extension"
 
 
 def prerelease(version: str) -> bool:
     return not version.replace(".", "").isdigit()
+
+
+def semver(version: str) -> str:
+    """The Claude Desktop extension's version for a PyPI version: strict semver, which Desktop (a JavaScript app)
+    understands. 0.5.0b1 -> 0.5.0-beta.1, 0.5.0a2 -> 0.5.0-alpha.2, 0.5.0rc1 -> 0.5.0-rc.1, 0.5.0 -> 0.5.0."""
+    found = re.match(r"^(\d+\.\d+\.\d+)(?:(a|b|rc)(\d+))?$", version)
+    if not found:
+        raise ValueError(f"{version} isn't a version like 0.4.0 or 0.5.0b1")
+    base, kind, number = found.groups()
+    return f"{base}-{PRE_NAMES[kind]}.{number}" if kind else base
 
 
 def current() -> str:
@@ -83,15 +96,57 @@ def plugin(old: str, new: str) -> None:
     print("Now run `uv lock` in plugin/ (it needs the release on PyPI), then commit.")
 
 
+# The extension's three version values: (file, what it is, pattern with the value as group 1, the new value)
+EXTENSION_VALUES = [
+    ("pyproject.toml", "pin", r'"mnemolith==([^"]+)"', lambda v: v),
+    ("pyproject.toml", "project version", r'^version = "([^"]+)"$', lambda v: v),
+    ("manifest.json", "manifest version", r'^  "version": "([^"]+)"', semver),
+]
+
+
+def extension(new: str) -> int:
+    """The Claude Desktop extension: its pin and project version (PyPI form) and the manifest's version (semver).
+    Each is set on its own, whatever it says now, so one that drifted is fixed too. .python-version stays: the
+    Python pin moves only on purpose. Returns how many values changed."""
+    changed = 0
+    for name, what, pattern, want in EXTENSION_VALUES:
+        path = EXTENSION / name
+        text = path.read_text(encoding="utf-8")
+        found = re.search(pattern, text, re.M)
+        if not found:
+            sys.exit(f"Can't find the {what} in desktop-extension/{name}, so it was left alone. Fix the file, "
+                     "then run this again.")
+        if found.group(1) == want(new):
+            continue
+        text = text[:found.start(1)] + want(new) + text[found.end(1):]
+        path.write_text(text, encoding="utf-8")
+        print(f"  desktop-extension/{name}: {what} {found.group(1)} -> {want(new)}")
+        changed += 1
+    return changed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("new", help="the new version, like 0.4.0 or 0.5.0b1")
     ap.add_argument("--plugin", action="store_true", help="bump the Claude Code plugin instead (after the release)")
+    ap.add_argument("--extension", action="store_true",
+                    help="bump the Claude Desktop extension instead (after the release; pre-releases too)")
     ap.add_argument("--eval", action="store_true", help="bump the version the evaluation installs instead")
     args = ap.parse_args()
     if not VERSION.match(args.new):
         print(f"{args.new} isn't a version like 0.4.0 or 0.5.0b1.")
         return 1
+    if sum([args.plugin, args.extension, args.eval]) > 1:
+        print("Use one of --plugin, --extension and --eval at a time, so nothing is bumped by surprise.")
+        return 1
+    if args.extension:
+        print(f"Desktop extension -> {args.new} (manifest {semver(args.new)}):")
+        if not extension(args.new):
+            print(f"  nothing to change: the pin, the project version and the manifest already say {args.new}.")
+            return 0
+        print("Now run `uv lock` in desktop-extension/ (it needs the release on PyPI), "
+              "then `python scripts/build_mcpb.py`, then commit.")
+        return 0
     if args.plugin:
         if prerelease(args.new):
             print(f"{args.new} is a pre-release. The plugin follows stable releases only, so it's left alone.")
