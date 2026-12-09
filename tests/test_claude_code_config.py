@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -493,11 +494,64 @@ def test_a_garbled_projects_member_next_to_a_user_entry_is_unknown(cc):
     assert entry(cc)[:2] == ("connected", "managed")
 
 
-def test_a_config_dir_that_is_a_file_is_unknown_not_missing(cc, monkeypatch):
-    not_a_dir = cc.tmp / "afile"
-    not_a_dir.write_text("x", encoding="utf-8")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(not_a_dir))
+@pytest.fixture(params=["posix", "windows"])
+def read_errors(request, monkeypatch):
+    """A path through a file fails with NotADirectoryError on POSIX and FileNotFoundError on Windows; "windows"
+    makes this machine fail the Windows way."""
+    if request.param == "windows":
+        real = connect.Path.read_text
+
+        def read_text(self, *a, **k):
+            try:
+                return real(self, *a, **k)
+            except NotADirectoryError:
+                raise FileNotFoundError(2, "The system cannot find the path specified", str(self))
+        monkeypatch.setattr(connect.Path, "read_text", read_text)
+    return request.param
+
+
+def a_file(cc, name="afile"):
+    path = cc.tmp / name
+    path.write_text("x", encoding="utf-8")
+    return path
+
+
+def test_a_config_dir_that_is_a_file_is_unknown_not_missing(cc, monkeypatch, read_errors):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(a_file(cc)))
+    result = entry(cc)
+    assert result.state == "unknown" and result.unreadable and "isn't a folder" in result.detail
+
+
+def test_a_claude_settings_folder_that_is_a_file_is_unknown(cc, monkeypatch, read_errors):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    (cc.home / ".claude").write_text("x", encoding="utf-8")  # ~/.claude is a file: settings and plugins are under it
     assert entry(cc).state == "unknown"
+
+
+def test_a_settings_file_under_a_file_is_unknown_when_it_decides(cc, monkeypatch, read_errors):
+    project_file(cc)  # approvals need the settings files
+    (cc.project / ".claude").write_text("x", encoding="utf-8")
+    assert entry(cc).state == "unknown"
+
+
+def test_a_managed_folder_that_is_a_file_is_unknown(cc, read_errors):
+    cc.managed.write_text("x", encoding="utf-8")
+    assert entry(cc).state == "unknown"
+
+
+def test_a_plugins_folder_that_is_a_file_is_unknown(cc, read_errors):
+    (cc.config / "plugins").write_text("x", encoding="utf-8")
+    assert entry(cc).state == "unknown"
+
+
+def test_a_missing_path_is_still_just_missing(cc, read_errors):
+    assert entry(cc).state == "not connected"  # nothing under the config dir, the project or the managed folder
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs only on real Windows")
+def test_on_real_windows_a_project_key_with_different_case_still_matches(cc):
+    write(cc.json, {"projects": {str(cc.project).upper(): {"mcpServers": {"mnemolith": SERVER}}}})
+    assert entry(cc)[:2] == ("connected", "local")
 
 
 def test_a_claude_json_that_is_a_folder_is_unknown(cc):
@@ -539,6 +593,7 @@ def test_a_subfolder_of_a_plain_folder_is_not_its_parent(cc):
     assert entry(cc, sub).state == "not connected"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows paths are case-insensitive; see the Windows case test.")
 def test_posix_keys_are_case_exact(cc):
     write(cc.json, {"projects": {str(cc.project).upper(): {"mcpServers": {"mnemolith": SERVER}}}})
     assert entry(cc).state == "not connected"

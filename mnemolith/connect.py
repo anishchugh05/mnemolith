@@ -192,7 +192,17 @@ def _load_json(path: Path) -> Optional[dict]:
     """The file's JSON object; None if there's no such file; _Unreadable if it exists but isn't a JSON object."""
     try:
         text = path.read_text(encoding="utf-8-sig")
-    except FileNotFoundError:  # (a NotADirectoryError, a path through a file, is unreadable, not missing)
+    except (FileNotFoundError, NotADirectoryError) as e:
+        # Missing, unless the path runs through a file (a config folder that is a file): POSIX says
+        # NotADirectoryError for that, Windows says FileNotFoundError, so look at the nearest parent that exists.
+        for parent in path.parents:
+            if parent.exists():
+                if not parent.is_dir():
+                    raise _Unreadable(f"couldn't read {path} ({parent} isn't a folder)")
+                break
+        else:
+            if isinstance(e, NotADirectoryError):
+                raise _Unreadable(f"couldn't read {path} (NotADirectoryError)")
         return None
     except (OSError, ValueError) as e:  # ValueError: not UTF-8
         raise _Unreadable(f"couldn't read {path} ({type(e).__name__})")
