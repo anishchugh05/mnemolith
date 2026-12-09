@@ -1319,6 +1319,17 @@ function renderTools() {
   const rows = t.tools.map((tool) => {
     const desktop = tool.id === "claude-desktop";
     if (desktop && (tool.via === "extension" || tool.via === "unknown")) return desktopExtensionRow(tool);
+    if (tool.state === "unknown") {
+      // Claude Code's state can't be settled (a settings file couldn’t be read, or the files leave it open), and
+      // whether or not `claude` is on PATH: neither Connect nor Disconnect, so nothing is changed blind
+      return h("div", { class: "tool-row" },
+        h("div", {}, h("span", { class: "name" }, tool.label),
+          h("span", { class: "status" }, pip("retired"), "Couldn’t check"),
+          h("p", { class: "tool-note" }, tool.note
+            ? tool.note + "." + (tool.note.startsWith("Couldn't read") ? " So Mnemolith can’t tell whether Claude Code is connected." : "")
+            : "Mnemolith couldn’t tell whether Claude Code is connected.")),
+        h("span"));
+    }
     const word = tool.connected ? "Connected" : tool.installed ? "Not connected" : "Not installed";
     const asking = desktop && !tool.connected && tool.installed && typeof state.desktopFolder === "string";
     const btn = tool.connected
@@ -1330,6 +1341,7 @@ function renderTools() {
     return h("div", { class: "tool-row" },
       h("div", {}, h("span", { class: "name" }, tool.label),
         h("span", { class: "status" }, pip(tool.connected ? "active" : "retired"), word),
+        tool.older ? h("p", { class: "tool-note" }, tool.older) : null,
         asking ? desktopFolderForm(tool) : null),
       btn);
   });

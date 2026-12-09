@@ -1116,11 +1116,25 @@ def _close_conflicts_of(project: str, memory_id: str, new_id: str) -> None:
 def api_tools(_q, _body) -> dict:
     installed = connect.detected()
     tools = [{"id": t, "label": connect.LABELS[t], "installed": t in installed,
-              "connected": connect.CHECKS[t]()} for t in connect.TOOLS]
+              "connected": t != "claude-code" and connect.CHECKS[t]()} for t in connect.TOOLS]
     for tool in tools:
         if tool["id"] == "claude-desktop":
             _desktop_via(tool)
+        elif tool["id"] == "claude-code":
+            _claude_code_state(tool)
     return {"tools": tools, "uninstall": _uninstall_command()}
+
+
+def _claude_code_state(tool: dict) -> None:
+    """Claude Code's answer, read from its config files (never `claude mcp get`, which starts the server): "state"
+    is connected / not connected / unknown (its settings couldn't be read, so the page offers neither Connect nor
+    Disconnect), "where" is where the entry was found, "detail" says what couldn't be read, "older" is a note when Claude Code
+    has Mnemolith only under an older name (Connect replaces it)."""
+    entry = connect.claude_code_entry()
+    tool.update(state=entry.state, where=entry.where, detail=entry.detail, connected=entry.state == "connected",
+                older=connect.older_entry_note(entry),
+                note=connect.unknown_note(entry) if entry.state == "unknown" else "")
+    tool["installed"] = tool["installed"] or connect.claude_code_seen(entry)  # not only `claude` on this PATH
 
 
 def _desktop_via(tool: dict) -> None:

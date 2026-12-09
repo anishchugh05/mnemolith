@@ -246,11 +246,24 @@ def cmd_status(args) -> int:
         n = len(team.current(top))
         print(f"Team memory: {n} shared {'memory' if n == 1 else 'memories'}" + (
             "" if team.joined(top) else ", not in use here (run `mnemolith team init` to use them)"))
-    connected = [t for t in connect.TOOLS if connect.CHECKS[t]()]
+    code = connect.claude_code_entry()  # read from Claude Code's files; `claude` never runs
+    states = {t: code.state if t == "claude-code" else connect.tool_state(t) for t in connect.TOOLS}
+    connected = [t for t in connect.TOOLS if states[t] == "connected"]
+    unknown = [f"claude-code ({code.detail})" for t in connect.TOOLS if t == "claude-code" and states[t] == "unknown"]
     ext = connect.claude_desktop_extension() if "claude-desktop" in connect.TOOLS else None
     if ext and ext["installed"] and "claude-desktop" not in connected:  # Desktop reaches Mnemolith through the extension
         connected.append("claude-desktop (the Mnemolith extension)")
-    print("Connected tools: " + (", ".join(connected) if connected else "none (run `mnemolith connect`)"))
+    elif ext and ext["installed"] is None:
+        unknown.append("claude-desktop (couldn't read its list of extensions)")
+    if connected or not unknown:
+        print("Connected tools: " + (", ".join(connected) if connected else "none (run `mnemolith connect`)"))
+    else:
+        print("Connected tools: none found")
+    if unknown:
+        print("Couldn't check: " + "; ".join(unknown) + ". Whether they use Mnemolith is unknown "
+              "(`mnemolith doctor` says more).")
+    if "claude-code" in connect.TOOLS and connect.older_entry_note(code):
+        print(connect.older_entry_note(code))
     if config.mender_enabled():
         waiting = 0
         if state == "ours":
@@ -367,9 +380,16 @@ def cmd_doctor(args) -> int:
                 _say(WARN, "Claude Desktop also has an older Mnemolith entry in claude_desktop_config.json, so Claude "
                            "sees two memory stores. Remove it in `mnemolith ui` (Settings → AI tools).")
             continue
-        if connect.CHECKS[tool]():
+        code = connect.claude_code_entry() if tool == "claude-code" else None
+        state = code.state if code else connect.tool_state(tool)
+        if state == "connected":
             folder = connect.claude_desktop_folder() if tool == "claude-desktop" else ""
             _say(OK, f"Connected to {tool}" + (f" (its folder: {folder})" if folder else ""))
+        elif state == "unknown":
+            note = connect.unknown_note(code)  # "Couldn't tell whether ..." already says it's unknown
+            _say(WARN, f"{note}, so whether Claude Code uses Mnemolith is unknown." if code.unreadable else f"{note}.")
+        elif code and connect.older_entry_note(code):
+            _say(WARN, connect.older_entry_note(code))
         elif tool in connect.detected():
             _say(WARN, f"{tool} is installed but not connected. Run `mnemolith connect {tool}`.")
     _say(OK, "Mender is on: stale memories get drafted fixes to approve in `mnemolith ui`" if config.mender_enabled()

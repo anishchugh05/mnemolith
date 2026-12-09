@@ -5,7 +5,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, NamedTuple, Optional, Tuple
+
+from . import gitutil
 
 NAME = "mnemolith"
 OLD_NAMES = ("aether-cache", "memstore")  # what the server was called before; replaced on connect
@@ -129,13 +131,474 @@ def _claude(*args: str) -> subprocess.CompletedProcess:
                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
 
 
+class ClaudeCodeEntry(NamedTuple):
+    """Whether Claude Code has Mnemolith, read from its config files (claude_code_entry). state: "connected",
+    "not connected" or "unknown" (a file that exists couldn't be read or has a shape we don't know). where: the
+    place it was found. name: the entry's name (NAME, or one of OLD_NAMES). detail: for "unknown", why.
+    unreadable: for "unknown", True when a file couldn't be read, parsed or understood; False when the files were
+    read fine but the answer is still open (see unknown_note)."""
+    state: str
+    where: str = ""
+    name: str = ""
+    detail: str = ""
+    unreadable: bool = False
+
+
+class _Unreadable(Exception):
+    """A config file that exists but can't be read, parsed or understood."""
+
+
+class _Undecided(_Unreadable):
+    """The files were read fine, but they don't settle it (a managed-mcp.json without Mnemolith, a project that
+    lists Mnemolith in disabledMcpServers)."""
+
+
+class _NoProjects(_Unreadable):
+    """The "projects" part of .claude.json (or this folder's entry in it) can't be understood, so the folder's
+    disabledMcpServers and trust can't be read."""
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"  # one place, so a test can fake Windows without making pathlib build Windows paths
+
+
+def _claude_config_dir() -> Path:
+    """Claude Code's configuration directory: CLAUDE_CONFIG_DIR, else ~/.claude (docs: code.claude.com/docs/en/
+    env-vars, claude-directory)."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def claude_json_path() -> Path:
+    """Claude Code's own file with the user-scope and local-scope servers. CLAUDE_CONFIG_DIR moves it into that
+    folder (tested with claude 2.1.337, 2026-12-09); otherwise it sits in the home folder, not in ~/.claude."""
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(override) if override else Path.home()) / ".claude.json"
+
+
+def claude_managed_dir() -> Path:
+    """Where an organization's managed settings live (docs: code.claude.com/docs/en/managed-mcp)."""
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode")
+    if sys.platform == "win32":
+        return Path("C:/Program Files/ClaudeCode")
+    return Path("/etc/claude-code")
+
+
+def _plugins_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CODE_PLUGIN_CACHE_DIR") or _claude_config_dir() / "plugins")
+
+
+def _load_json(path: Path) -> Optional[dict]:
+    """The file's JSON object; None if there's no such file; _Unreadable if it exists but isn't a JSON object."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (FileNotFoundError, NotADirectoryError) as e:
+        # Missing, unless the path runs through a file (a config folder that is a file): POSIX says
+        # NotADirectoryError for that, Windows says FileNotFoundError, so look at the nearest parent that exists.
+        for parent in path.parents:
+            if parent.exists():
+                if not parent.is_dir():
+                    raise _Unreadable(f"couldn't read {path} ({parent} isn't a folder)")
+                break
+        else:
+            if isinstance(e, NotADirectoryError):
+                raise _Unreadable(f"couldn't read {path} (NotADirectoryError)")
+        return None
+    except (OSError, ValueError) as e:  # ValueError: not UTF-8
+        raise _Unreadable(f"couldn't read {path} ({type(e).__name__})")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise _Unreadable(f"{path} isn't valid JSON")
+    if not isinstance(data, dict):
+        raise _Unreadable(f"{path} isn't a JSON object")
+    return data
+
+
+def _member(data: dict, key: str, kind: type, where) -> object:
+    """data[key] if it's a `kind` (dict or list), an empty one if the key is missing, _Unreadable if it's
+    something else (null included)."""
+    if key not in data:
+        return kind()
+    value = data[key]
+    if not isinstance(value, kind):
+        raise _Unreadable(f"\"{key}\" in {where} isn't a {'list' if kind is list else 'JSON object'}")
+    return value
+
+
+def _path_key(text) -> str:
+    """A folder path as Claude Code might key it, made comparable: on Windows case and the separator don't matter."""
+    text = str(text)
+    if _is_windows():
+        text = text.replace("\\", "/").lower()
+    return text.rstrip("/\\") or text
+
+
+def _folder_dirs(folder) -> List[str]:
+    """The folders Claude Code might know this one as: the folder, its real path (a symlink is resolved in Claude
+    Code's keys, tested 2026-12-09), and the git repo's top folder with its real path. The top is the nearest
+    parent with a `.git` entry (gitutil.dot_git looks at the file system only; no git runs)."""
+    base = Path(folder).absolute() if folder else Path.cwd()
+    found: List[str] = []
+    for path in (base, gitutil.dot_git(base)):
+        if path is None:
+            continue
+        for candidate in (str(path), os.path.realpath(path)):
+            if _path_key(candidate) not in [_path_key(f) for f in found]:
+                found.append(candidate)
+    return found
+
+
+def _named(servers, older: list, where: str) -> str:
+    """NAME if `servers` has it. An entry under one of OLD_NAMES doesn't count as connected: it's noted in `older`
+    (the first one found, with where), so callers can say "an older entry, run `mnemolith connect`"."""
+    if NAME in servers:
+        return NAME
+    old = next((n for n in OLD_NAMES if n in servers), "")
+    if old and not older:
+        older.append((old, where))
+    return ""
+
+
+def _managed_settings_files() -> List[Path]:
+    """The managed settings files, the highest precedence first: the drop-ins in managed-settings.d/*.json (merged
+    alphabetically after the main file, so the last one wins), then managed-settings.json. Paths per
+    code.claude.com/docs/en/managed-settings (read 2026-12-09): /Library/Application Support/ClaudeCode on macOS,
+    /etc/claude-code on Linux and WSL, C:\\Program Files\\ClaudeCode on Windows."""
+    base = claude_managed_dir()
+    try:
+        drop_ins = sorted(p for p in (base / "managed-settings.d").glob("*.json") if p.is_file())
+    except OSError as e:
+        raise _Unreadable(f"couldn't read {base / 'managed-settings.d'} ({type(e).__name__})")
+    return [*reversed(drop_ins), base / "managed-settings.json"]
+
+
+def _precedence_files(dirs: List[str], managed: bool = False) -> List[Path]:
+    """Claude Code's settings files, the highest precedence first: managed, then the project's
+    settings.local.json, the project's settings.json, and the user's settings.json. Source:
+    code.claude.com/docs/en/settings, "Settings precedence" (read 2026-12-09): "managed settings, command line,
+    project local, shared project, user"; the command line can't be read from files."""
+    files = _managed_settings_files() if managed else []
+    files += [Path(d) / ".claude" / "settings.local.json" for d in dirs]
+    files += [Path(d) / ".claude" / "settings.json" for d in dirs]
+    files.append(_claude_config_dir() / "settings.json")
+    return files
+
+
+def _claude_code_entry(folder) -> ClaudeCodeEntry:
+    dirs = _folder_dirs(folder)
+    unknown: List[str] = []
+    older: list = []  # [(old name, where)]
+    try:
+        found = _managed(older)  # first: a managed-mcp.json takes exclusive control, so it settles the answer
+    except _Undecided as e:
+        return ClaudeCodeEntry("unknown", detail=str(e))
+    except _Unreadable as e:
+        return ClaudeCodeEntry("unknown", detail=str(e), unreadable=True)
+    if found:
+        return found
+    path = claude_json_path()
+    try:
+        claude_json = _load_json(path)
+    except _Unreadable as e:
+        claude_json = None
+        unknown.append(str(e))
+    entries: dict = {}  # this folder's project entries in .claude.json
+    result, projects_bad = None, ""
+    for step in (lambda: _user_and_local(claude_json, path, dirs, entries, older),
+                 lambda: _project_file(dirs, entries, older),
+                 lambda: _plugin(dirs)):
+        try:
+            result = step()
+        except _NoProjects as e:
+            projects_bad = str(e)
+            unknown.append(projects_bad)
+            continue
+        except _Unreadable as e:
+            unknown.append(str(e))
+            continue
+        if result:
+            break
+    if result:
+        if projects_bad:  # can't read this folder's disabledMcpServers, so a found entry isn't proof
+            return ClaudeCodeEntry("unknown", result.where, NAME, f"{projects_bad}, so whether Mnemolith is turned "
+                                   "off for this project can't be checked", unreadable=True)
+        try:
+            for entry in entries.values():
+                if NAME in _member(entry, "disabledMcpServers", list, path):
+                    return ClaudeCodeEntry("unknown", result.where, NAME, "Mnemolith may be turned off for this "
+                                           f"project (it's in \"disabledMcpServers\" in {path}); found in {result.where}")
+        except _Unreadable as e:
+            return ClaudeCodeEntry("unknown", result.where, NAME, str(e), unreadable=True)
+        return result
+    name, where = older[0] if older else ("", "")
+    return ClaudeCodeEntry("unknown" if unknown else "not connected", where, name, "; ".join(unknown),
+                           unreadable=bool(unknown))
+
+
+def _matched_entries(data, path, dirs, entries: dict) -> None:
+    """Fills `entries` with this folder's project entries in .claude.json (the keys that are one of `dirs`)."""
+    keys = [_path_key(d) for d in dirs]
+    try:
+        projects = _member(data, "projects", dict, path)
+    except _Unreadable as e:
+        raise _NoProjects(str(e))
+    for key, entry in projects.items():
+        if _path_key(key) in keys:
+            if not isinstance(entry, dict):
+                raise _NoProjects(f"a project entry in {path} isn't a JSON object")
+            entries[key] = entry
+
+
+def _user_and_local(data, path, dirs, entries: dict, older: list) -> Optional[ClaudeCodeEntry]:
+    """User scope (top-level mcpServers) and local scope (projects[<folder>].mcpServers) in .claude.json. The user
+    scope is settled first, but a garbled "projects" (_NoProjects) still makes the answer unknown: the folder's
+    disabledMcpServers can't be read. Fills `entries`, for the approvals of a project .mcp.json."""
+    if data is None:
+        return None
+    if _named(_member(data, "mcpServers", dict, path), older, "user"):
+        _matched_entries(data, path, dirs, entries)
+        return ClaudeCodeEntry("connected", "user", NAME)
+    _matched_entries(data, path, dirs, entries)
+    for entry in entries.values():
+        if _named(_member(entry, "mcpServers", dict, path), older, "local"):
+            return ClaudeCodeEntry("connected", "local", NAME)
+    return None
+
+
+def _flag(source: dict, key: str, label) -> Optional[bool]:
+    value = source.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise _Unreadable(f"\"{key}\" in {label} isn't true or false")
+    return value
+
+
+def _approved(name: str, dirs, entries: dict) -> bool:
+    """Whether a project .mcp.json server is approved. Sources (code.claude.com/docs/en/settings-reference and
+    /mcp, read 2026-12-09): a name in disabledMcpjsonServers in ANY honoured source rejects it; the
+    enabledMcpjsonServers lists of the honoured sources combine; enableAllProjectMcpServers: in a trusted folder
+    the highest-precedence source that sets it decides, in an untrusted one a true in any honoured source is
+    enough. Honoured: managed settings (and drop-ins), the user's settings.json, the untracked
+    .claude/settings.local.json, and, only when the folder is trusted (hasTrustDialogAccepted in the project's
+    entry), the shared .claude/settings.json (skipped, not rejected, when untrusted). Not checkable without git:
+    whether settings.local.json is tracked (git then applies trust to it); it's treated as honoured. The project's
+    entry in .claude.json (its enabled/disabledMcpjsonServers, written by the approval prompt) has no source for
+    its rank: it's one more honoured source in these rules, last in precedence."""
+    trusted = any(e.get("hasTrustDialogAccepted") is True for e in entries.values())
+    files = _managed_settings_files() + [Path(d) / ".claude" / "settings.local.json" for d in dirs]
+    if trusted:
+        files += [Path(d) / ".claude" / "settings.json" for d in dirs]
+    files.append(_claude_config_dir() / "settings.json")
+    sources = []
+    for f in files:
+        settings = _load_json(f)
+        if settings is not None:
+            sources.append((settings, f))
+    sources += [(e, "the project entry in .claude.json") for e in entries.values()]
+    enabled, flags = False, []
+    for source, label in sources:
+        if name in _member(source, "disabledMcpjsonServers", list, label):
+            return False
+        enabled = enabled or name in _member(source, "enabledMcpjsonServers", list, label)
+        flag = _flag(source, "enableAllProjectMcpServers", label)
+        if flag is not None:
+            flags.append(flag)
+    if enabled:
+        return True
+    if not flags:
+        return False
+    return flags[0] if trusted else any(flags)
+
+
+def _project_file(dirs, entries: dict, older: list) -> Optional[ClaudeCodeEntry]:
+    """A .mcp.json in the project, counted only when it's approved (_approved)."""
+    for d in dirs:
+        mcp = Path(d) / ".mcp.json"
+        data = _load_json(mcp)
+        if data is None:
+            continue
+        servers = _member(data, "mcpServers", dict, mcp)
+        name = NAME if NAME in servers else next((n for n in OLD_NAMES if n in servers), "")
+        if name and _approved(name, dirs, entries):
+            if _named(servers, older, "project .mcp.json"):
+                return ClaudeCodeEntry("connected", "project .mcp.json", NAME)
+    return None
+
+
+def _managed(older: list) -> Optional[ClaudeCodeEntry]:
+    """managed-mcp.json takes exclusive control of MCP servers when it exists (docs: code.claude.com/docs/en/
+    managed-mcp), so one that doesn't list Mnemolith may keep every other entry from loading: unknown, not
+    connected and not "not connected". Missing: None."""
+    path = claude_managed_dir() / "managed-mcp.json"
+    data = _load_json(path)
+    if data is None:
+        return None
+    if _named(_member(data, "mcpServers", dict, path), older, "managed"):
+        return ClaudeCodeEntry("connected", "managed", NAME)
+    raise _Undecided(f"{path} exists and doesn't list Mnemolith; a managed MCP file takes exclusive control, so "
+                     "other entries may not load")
+
+
+def _applies_here(record, keys: List[str], plugin_id: str) -> bool:
+    """An install record of a plugin counts here when it's a user-scope install, or a project/local one for this
+    project (its projectPath is one of the folders in `keys`)."""
+    if not isinstance(record, dict):
+        raise _Unreadable(f"an install record of {plugin_id} in installed_plugins.json isn't a JSON object")
+    if record.get("scope") not in ("project", "local"):
+        return True
+    where = record.get("projectPath")
+    if not isinstance(where, str):
+        raise _Unreadable(f"the {record['scope']}-scope install of {plugin_id} has no projectPath")
+    return _path_key(where) in keys
+
+
+def _manifest(record) -> Optional[dict]:
+    install = record.get("installPath")
+    return _load_json(Path(install) / ".claude-plugin" / "plugin.json") if isinstance(install, str) else None
+
+
+def _plugin_is_ours(plugin_id: str, records: list) -> bool:
+    """The plugin is Mnemolith's: its id is mnemolith@<marketplace>, or an installed copy declares an
+    mcpServers entry named mnemolith in its plugin.json. Another plugin's unreadable manifest is skipped."""
+    if plugin_id.split("@")[0].lower() == NAME:
+        return True
+    for record in records:
+        try:
+            manifest = _manifest(record)
+        except _Unreadable:
+            continue
+        servers = manifest.get("mcpServers") if manifest else None
+        if isinstance(servers, dict) and NAME in servers:
+            return True
+    return False
+
+
+def _plugin_default(records: list, plugin_id: str) -> bool:
+    """The plugin's own defaultEnabled, from its installed plugin.json (docs: code.claude.com/docs/en/
+    plugins-reference: "Defaults to true" when absent). An unreadable manifest, or a value that isn't true or
+    false, is _Unreadable."""
+    for record in records:
+        manifest = _manifest(record)
+        value = _flag(manifest, "defaultEnabled", f"the plugin.json of {plugin_id}") if manifest else None
+        if value is not None:
+            return value
+    return True
+
+
+def _plugin_enabled(plugin_id: str, dirs, records: list) -> bool:
+    """enabledPlugins[id] from the highest-precedence settings file that mentions the id (managed, local, project,
+    user); an id nobody mentions follows the plugin's defaultEnabled. A file we can't read, met before one that
+    mentions the id, leaves it open (_Unreadable)."""
+    for f in _precedence_files(dirs, managed=True):
+        settings = _load_json(f)
+        if settings is not None:
+            plugins = _member(settings, "enabledPlugins", dict, f)
+            if plugin_id in plugins:
+                value = plugins[plugin_id]
+                if not isinstance(value, bool):
+                    raise _Unreadable(f"enabledPlugins[{plugin_id}] in {f} isn't true or false")
+                return value
+    return _plugin_default(records, plugin_id)
+
+
+def _plugin(dirs) -> Optional[ClaudeCodeEntry]:
+    """Mnemolith's Claude Code plugin brings its own server. It counts when an install applies here (_applies_here)
+    and the plugin isn't turned off (_plugin_enabled)."""
+    path = _plugins_dir() / "installed_plugins.json"
+    data = _load_json(path)
+    if data is None:
+        return None
+    keys = [_path_key(d) for d in dirs]
+    for plugin_id, records in _member(data, "plugins", dict, path).items():
+        plugin_id = str(plugin_id)
+        mine = plugin_id.split("@")[0].lower() == NAME
+        if not isinstance(records, list):
+            if mine:
+                raise _Unreadable(f"the install records of {plugin_id} in {path} aren't a list")
+            continue
+        here = []
+        for record in records:
+            try:
+                if _applies_here(record, keys, plugin_id):
+                    here.append(record)
+            except _Unreadable:
+                if mine:  # another plugin's unreadable record isn't our business
+                    raise
+        if here and _plugin_is_ours(plugin_id, here) and _plugin_enabled(plugin_id, dirs, here):
+            return ClaudeCodeEntry("connected", f"plugin {plugin_id}", NAME)
+    return None
+
+
+def claude_code_entry(folder=None) -> ClaudeCodeEntry:
+    """Whether Claude Code has Mnemolith for `folder` (default: the current folder), read from Claude Code's own
+    files and never by running `claude` (`claude mcp get` starts the configured server, so it can start or restart
+    the engine). Looks for NAME at: user and local scope in .claude.json (the folder's entry is matched by its
+    real path and by its git repo's top, case- and separator-blind on Windows), a project .mcp.json that's approved,
+    the managed-mcp.json, and an installed Mnemolith plugin that isn't turned off. An entry under one of
+    OLD_NAMES is not "connected": the result is "not connected" with name and where set to the older entry.
+    A file that exists but can't be read, parsed or understood gives "unknown", unless another place already shows
+    it connected. A missing file is just "not there". Never raises, and never writes. These files are Claude
+    Code's (.claude.json is internal and undocumented beyond the scope docs), so every shape is checked.
+    A managed-mcp.json that doesn't list Mnemolith gives "unknown" (it takes exclusive control, so other entries
+    may not load), and so does a project entry whose "disabledMcpServers" holds Mnemolith."""
+    try:
+        return _claude_code_entry(folder)
+    except Exception as e:
+        return ClaudeCodeEntry("unknown", detail=f"couldn't check Claude Code's settings ({type(e).__name__})")
+
+
+def claude_code_connected() -> bool:
+    return claude_code_entry().state == "connected"
+
+
+def tool_state(tool: str) -> str:
+    """"connected", "not connected" or "unknown" (only Claude Code can say that: its config couldn't be read)."""
+    if tool == "claude-code":
+        return claude_code_entry().state
+    return "connected" if CHECKS[tool]() else "not connected"
+
+
+def unknown_note(entry: ClaudeCodeEntry) -> str:
+    """What to say when the state is "unknown": that a file couldn't be read only if one really couldn't, else
+    that the files don't settle it."""
+    if entry.unreadable:
+        return f"Couldn't read Claude Code's settings ({entry.detail})"
+    return f"Couldn't tell whether Claude Code uses Mnemolith ({entry.detail})"
+
+
+def claude_code_seen(entry: ClaudeCodeEntry) -> bool:
+    """Whether Claude Code looks installed from its own files (not just a `claude` command on PATH, which a
+    dashboard started by Claude Desktop may not have): an entry was found, or its .claude.json or config
+    folder exists."""
+    try:
+        return (entry.state != "not connected" or bool(entry.name) or claude_json_path().exists()
+                or _claude_config_dir().is_dir())
+    except OSError:
+        return entry.state != "not connected"
+
+
+def older_entry_note(entry: ClaudeCodeEntry) -> str:
+    """"" or what to say when Claude Code has Mnemolith only under an older name."""
+    if entry.state == "connected" or entry.name not in OLD_NAMES:
+        return ""
+    have = f"Claude Code has an older entry under the name `{entry.name}` ({entry.where})."
+    if entry.where == "project .mcp.json":  # `mnemolith connect` only replaces user and local entries
+        return f"{have} Remove it from this project's .mcp.json."
+    if entry.where == "managed":
+        return f"{have} Your organization's managed-mcp.json sets it: ask your administrator."
+    return f"{have} Run `mnemolith connect claude-code` to replace it."
+
+
 def connect_claude_code() -> Tuple[bool, str]:
     if not shutil.which("claude"):
-        return False, "Claude Code isn't installed (no `claude` command found)."
+        return False, ("Couldn't find the `claude` command from here (the dashboard may have been started without "
+                       "it on PATH). Open a terminal and run: `mnemolith connect claude-code`")
     notes = []
-    # replace any earlier registration, including those from the project's earlier names
-    for old in (NAME, *OLD_NAMES):
-        if _claude("mcp", "get", old).returncode == 0:
+    # replace any earlier registration, including those from the project's earlier names. Only `claude mcp add` and
+    # `remove` run: they never start servers (tested), unlike `get`, which is why the check reads the files instead.
+    before = claude_code_entry()
+    if before.state != "not connected" or before.name:
+        for old in (NAME, *OLD_NAMES):
             for scope in ("user", "local"):
                 if _claude("mcp", "remove", old, "--scope", scope).returncode == 0 and old != NAME:
                     notes.append(f"replaced the old `{old}` entry")
@@ -148,22 +611,40 @@ def connect_claude_code() -> Tuple[bool, str]:
     return True, "Claude Code: connected for all projects (" + "; ".join(notes) + ")."
 
 
+def _still_there(entry: ClaudeCodeEntry, on_path: bool) -> str:
+    """Why Disconnect couldn't finish: what remains, by where it comes from, and what to do about it. "" if
+    nothing does."""
+    if entry.state == "unknown":
+        return f"couldn't check that nothing is left ({entry.detail})"
+    if not entry.name:
+        return ""
+    name, where = entry.name, entry.where
+    if where.startswith("plugin"):
+        return (f"it's still there through the Claude Code plugin ({where.split(' ', 1)[1]}): turn the plugin off or "
+                "uninstall it in Claude Code (the /plugin menu)")
+    if where == "managed":
+        return f"your organization's managed-mcp.json adds it: ask your administrator"
+    if where == "project .mcp.json":
+        return f"this project's .mcp.json lists it as `{name}`: remove it from that file"
+    scope = "user" if where == "user" else "local"
+    return (f"the `{name}` entry is still in {where} scope: run `claude mcp remove {name} --scope {scope}` yourself"
+            + ("" if on_path else " (there's no `claude` command on PATH, so Mnemolith couldn't)"))
+
+
 def disconnect_claude_code() -> Tuple[bool, str]:
     notes = []
-    if shutil.which("claude"):
+    on_path = bool(shutil.which("claude"))
+    if on_path:
         removed = [scope for name in (NAME, *OLD_NAMES) for scope in ("user", "local")
                    if _claude("mcp", "remove", name, "--scope", scope).returncode == 0]
         if removed:
             notes.append("removed the MCP server")
-        if _claude("mcp", "get", NAME).returncode == 0:
-            return False, "Claude Code: couldn't remove it. Run `claude mcp remove mnemolith` yourself."
     if remove_instructions(claude_instructions_file()):
         notes.append(f"removed our section from {claude_instructions_file()}")
+    left = _still_there(claude_code_entry(), on_path)  # from the files, whether or not `claude` is on PATH
+    if left:
+        return False, "Claude Code: not fully disconnected" + (f" ({'; '.join(notes)})" if notes else "") + f": {left}."
     return True, "Claude Code: disconnected" + (f" ({'; '.join(notes)})." if notes else " (it wasn't connected).")
-
-
-def claude_code_connected() -> bool:
-    return bool(shutil.which("claude")) and _claude("mcp", "get", NAME).returncode == 0
 
 
 # ---------- Cursor ----------

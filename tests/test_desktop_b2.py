@@ -53,9 +53,6 @@ def desktop_files(tmp_path, monkeypatch):
     user_data = tmp_path / "Claude"
     user_data.mkdir()
     monkeypatch.setattr(connect, "claude_desktop_config", lambda: user_data / "claude_desktop_config.json")
-    # connect.CHECKS["claude-code"] runs `claude mcp get mnemolith`, and Claude Code answers by starting the real
-    # configured Mnemolith server, which starts an engine on the real home (what ui.api_tools did in these tests)
-    monkeypatch.setitem(connect.CHECKS, "claude-code", lambda: False)
     return user_data
 
 
