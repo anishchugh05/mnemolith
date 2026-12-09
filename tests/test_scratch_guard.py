@@ -387,3 +387,25 @@ def test_restore_cursor_config_in_scratch_run_with_scratch_paths(normal, monkeyp
     backup = make_backup(config.HOME, cursor)
     assert team.restore_cursor_config()
     assert not backup.exists()
+
+
+# ---------- the shared scratch_home fixture (tests/conftest.py), used by the real-engine tests ----------
+
+def test_scratch_home_moves_every_path_check_scratch_looks_at(scratch_home, monkeypatch):
+    home, port = scratch_home
+    monkeypatch.setattr(config, "FAKE_EMBEDDER", True)
+    paths = (config.HOME, config.DATA_DIR, config.LOG_FILE, config.PID_FILE, config.STAMP_FILE, config.MODELS_DIR,
+             config.SETTINGS_FILE, javart.JAVA_DIR, mender.SETTINGS_FILE)
+    assert all(p == home or home in p.parents for p in paths), paths
+    assert config.PORT == port != engine.DEFAULT_PORT and config.CUSTOM_HOME
+    assert os.environ["MNEMOLITH_HOME"] == str(home) and os.environ["MNEMOLITH_PORT"] == str(port)
+    assert engine.scratch_run()
+    engine.check_scratch()  # refuses if any path above were still in the real home
+
+
+def test_scratch_home_audit_fails_for_a_home_path_left_pointing_at_the_real_home(scratch_home, scratch_audit, monkeypatch,
+                                                                                real_home):
+    scratch_audit()  # passes as the fixture left things
+    monkeypatch.setattr(team, "NEW_HOME_PATH", real_home / ".mnemolith" / "something-new.json", raising=False)
+    with pytest.raises(AssertionError, match="still in a real home.*NEW_HOME_PATH"):
+        scratch_audit()

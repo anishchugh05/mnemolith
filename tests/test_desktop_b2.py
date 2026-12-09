@@ -53,6 +53,9 @@ def desktop_files(tmp_path, monkeypatch):
     user_data = tmp_path / "Claude"
     user_data.mkdir()
     monkeypatch.setattr(connect, "claude_desktop_config", lambda: user_data / "claude_desktop_config.json")
+    # connect.CHECKS["claude-code"] runs `claude mcp get mnemolith`, and Claude Code answers by starting the real
+    # configured Mnemolith server, which starts an engine on the real home (what ui.api_tools did in these tests)
+    monkeypatch.setitem(connect.CHECKS, "claude-code", lambda: False)
     return user_data
 
 
@@ -588,3 +591,77 @@ def test_a_failed_check_for_the_older_connection_is_tried_again(monkeypatch, des
     assert server._old_entry_note() == ""  # the check failed: nothing said, not counted
     assert server._old_entry_note() == hints.old_connection_also()  # tried again, and said
     assert server._old_entry_note() == ""  # once a session
+
+
+# ---------- doctor and status: never suggest `mnemolith connect claude-desktop` next to the extension ----------
+
+OLD_ENTRY = {"mcpServers": {"mnemolith": {"command": "x", "env": {"MNEMOLITH_PROJECT": "claude-desktop"}}}}
+
+
+def doctor_says(desktop_files, monkeypatch, capsys) -> str:
+    """Runs `mnemolith doctor` with Claude Desktop as the only tool, detected as installed, and nothing else touched."""
+    monkeypatch.setattr(engine, "find_java", lambda: ("java", 17))
+    monkeypatch.setattr(engine, "probe", lambda: None)
+    monkeypatch.setattr(config, "mender_enabled", lambda: False)
+    monkeypatch.setattr(connect, "TOOLS", ["claude-desktop"])
+    monkeypatch.setattr(connect, "detected", lambda: ["claude-desktop"])
+    monkeypatch.setattr(server, "project_name", lambda: "demo")
+    monkeypatch.setattr(server, "git_toplevel", lambda: None)
+    cli.cmd_doctor(argparse.Namespace())
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enabled, wording", [(True, "uses the Mnemolith extension"),
+                                              (False, "turned off in Claude Desktop's settings")])
+def test_doctor_with_the_extension_installed_never_suggests_connecting_claude_desktop(
+        desktop_files, monkeypatch, capsys, enabled, wording):
+    install_extension(desktop_files, enabled=enabled, folder="/work/notes")
+    out = doctor_says(desktop_files, monkeypatch, capsys)
+    assert "Claude Desktop uses the Mnemolith extension" in out and wording in out
+    assert "connect claude-desktop" not in out and "not connected" not in out
+
+
+def test_doctor_when_it_cant_tell_whether_the_extension_is_installed_says_so_and_suggests_nothing(
+        desktop_files, monkeypatch, capsys):
+    (desktop_files / "extensions-installations.json").write_text("{oops", encoding="utf-8")
+    out = doctor_says(desktop_files, monkeypatch, capsys)
+    assert "Couldn't read Claude Desktop's list of extensions" in out and "unknown" in out
+    assert "connect claude-desktop" not in out
+
+
+def test_doctor_without_the_extension_still_suggests_the_old_connection(desktop_files, monkeypatch, capsys):
+    out = doctor_says(desktop_files, monkeypatch, capsys)
+    assert "claude-desktop is installed but not connected. Run `mnemolith connect claude-desktop`." in out
+
+
+def test_doctor_with_the_extension_and_the_old_entry_warns_about_two_stores(desktop_files, monkeypatch, capsys):
+    install_extension(desktop_files, folder="/work/notes")
+    (desktop_files / "claude_desktop_config.json").write_text(json.dumps(OLD_ENTRY), encoding="utf-8")
+    out = doctor_says(desktop_files, monkeypatch, capsys)
+    assert "Claude Desktop uses the Mnemolith extension" in out
+    assert "also has an older Mnemolith entry" in out and "two memory stores" in out
+    assert "connect claude-desktop" not in out
+
+
+@pytest.mark.parametrize("files", ["enabled", "disabled", "unknown"])
+def test_setup_never_fails_or_suggests_connect_claude_desktop_next_to_the_extension(desktop_files, monkeypatch, files):
+    if files == "unknown":
+        (desktop_files / "extensions-installations.json").write_text("{oops", encoding="utf-8")
+    else:
+        install_extension(desktop_files, enabled=files == "enabled")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(builtins, "input", lambda *a: pytest.fail("asked for a folder"))
+    done, message = cli._connect_tool("claude-desktop", argparse.Namespace(folder=None))
+    assert done is None  # left as it is: not a failure, so setup's "run `mnemolith connect ...`" line doesn't name it
+    assert "mnemolith connect" not in message
+    assert not (desktop_files / "claude_desktop_config.json").exists()
+
+
+def test_status_counts_the_extension_as_a_connection(desktop_files, monkeypatch, capsys):
+    install_extension(desktop_files, folder="/work/notes")
+    monkeypatch.setattr(connect, "TOOLS", ["claude-desktop"])
+    monkeypatch.setattr(engine, "probe", lambda: None)
+    monkeypatch.setattr(config, "mender_enabled", lambda: False)
+    cli.cmd_status(argparse.Namespace())
+    out = capsys.readouterr().out
+    assert "Connected tools: claude-desktop (the Mnemolith extension)" in out and "run `mnemolith connect`" not in out

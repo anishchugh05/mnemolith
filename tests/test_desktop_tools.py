@@ -122,13 +122,9 @@ OLD_STAMP = "0123456789abcdef"  # what 0.4.5 and earlier write: only the jar's f
 
 
 @pytest.fixture
-def installs(tmp_path, monkeypatch, terminal):
-    home = tmp_path / "home"
+def installs(tmp_path, monkeypatch, terminal, scratch_home):
+    home, _port = scratch_home  # every path made from the home, so nothing here can reach the real one
     home.mkdir()
-    for name, value in (("HOME", home), ("STAMP_FILE", home / "engine.version"), ("PID_FILE", home / "engine.pid"),
-                        ("LOG_FILE", home / "engine.log"), ("DATA_DIR", home / "data")):
-        monkeypatch.setattr(config, name, value)
-    monkeypatch.setattr(config, "CUSTOM_HOME", True)
     monkeypatch.setattr(engine, "__version__", "0.5.0")
     monkeypatch.setattr(engine, "_fingerprint", OURS)
     jar = tmp_path / "mnemolith-engine.jar"
@@ -756,17 +752,9 @@ def test_starting_the_dashboard_writes_nothing_to_stdout(monkeypatch, capfd):
 # ---------- a real engine ----------
 
 @pytest.mark.engine
-def test_open_dashboard_against_a_real_engine(tmp_path, monkeypatch, capfd, terminal):
-    home = tmp_path / "home"
-    for name, value in (("HOME", home), ("DATA_DIR", home / "data"), ("LOG_FILE", home / "engine.log"),
-                        ("PID_FILE", home / "engine.pid"), ("STAMP_FILE", home / "engine.version"),
-                        ("MODELS_DIR", home / "models")):
-        monkeypatch.setattr(config, name, value)
-    port = free_port()
-    monkeypatch.setattr(config, "PORT", port)
-    monkeypatch.setattr(config, "CUSTOM_HOME", True)
+def test_open_dashboard_against_a_real_engine(scratch_home, monkeypatch, capfd, terminal):
+    home, port = scratch_home  # tests/conftest.py: the scratch home, every path made from it, and a free port
     monkeypatch.setattr(config, "FAKE_EMBEDDER", True)
-    monkeypatch.setenv("MNEMOLITH_HOME", str(home))
     monkeypatch.setenv("MNEMOLITH_NO_JAVA_DOWNLOAD", "1")
     monkeypatch.setattr(server, "_db", None)
     monkeypatch.setattr(ui, "_background", None)

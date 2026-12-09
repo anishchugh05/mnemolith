@@ -247,6 +247,9 @@ def cmd_status(args) -> int:
         print(f"Team memory: {n} shared {'memory' if n == 1 else 'memories'}" + (
             "" if team.joined(top) else ", not in use here (run `mnemolith team init` to use them)"))
     connected = [t for t in connect.TOOLS if connect.CHECKS[t]()]
+    ext = connect.claude_desktop_extension() if "claude-desktop" in connect.TOOLS else None
+    if ext and ext["installed"] and "claude-desktop" not in connected:  # Desktop reaches Mnemolith through the extension
+        connected.append("claude-desktop (the Mnemolith extension)")
     print("Connected tools: " + (", ".join(connected) if connected else "none (run `mnemolith connect`)"))
     if config.mender_enabled():
         waiting = 0
