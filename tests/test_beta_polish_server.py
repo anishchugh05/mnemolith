@@ -102,7 +102,7 @@ def test_remember_says_to_use_it_when_told_to_remember_save_or_note():
 @pytest.fixture
 def quiet_recall(monkeypatch):
     """recall with the engine and the extras stood in: nothing matches unless a test says so."""
-    for name, value in (("check_staleness", lambda: []), ("embed", lambda text: ["0.1"]),
+    for name, value in (("check_staleness", lambda *a, **k: []), ("embed", lambda text: ["0.1"]),
                         ("run", lambda *args: []), ("_team_hits", lambda *args: []), ("_team_on_hold", lambda: []),
                         ("_team_invite", lambda: []), ("_team_needs_git", lambda: []),
                         ("_setup_memories", lambda *args: []), ("past_versions", lambda *args: []),
@@ -216,7 +216,7 @@ def test_recall_lists_brief_history_after_the_current_memories_and_points_to_exp
     real_run = server.run
     monkeypatch.setattr(server, "run", lambda *a: [("m9", "0.95", "Deploys go out on Fridays.")]
                         if a[0] == "MEM.SEARCH" and "STATUS" not in a else real_run(*a))
-    for name, value in (("check_staleness", lambda: []), ("embed", lambda text: ["0.1"]),
+    for name, value in (("check_staleness", lambda *a, **k: []), ("embed", lambda text: ["0.1"]),
                         ("project_name", lambda: "shop"), ("where_from", lambda: "Project shop (folder ~/shop)"),
                         ("_team_hits", lambda *args: []), ("_team_on_hold", lambda: []), ("_team_invite", lambda: []),
                         ("_team_needs_git", lambda: []), ("_setup_memories", lambda *args: []),
@@ -327,7 +327,7 @@ def stale_replies(root: Path, monkeypatch) -> dict:
     monkeypatch.setattr(ui, "in_background", lambda: "http://127.0.0.1:7381/#token=t")
     monkeypatch.setattr(ui, "open_in_browser", lambda url: True)
     out["open_dashboard"] = server.open_dashboard()
-    monkeypatch.setattr(team, "changed", lambda m, r: ["`Pricing` in plan.docx changed"])  # as team.changed says it
+    monkeypatch.setattr(team, "changed", lambda m, r, unread=None: ["`Pricing` in plan.docx changed"])  # as team.changed says it
     out["team line"] = team.line(SimpleNamespace(id="team:pricing", one_line="Prices start at 10."), root)
     return out
 
@@ -488,7 +488,7 @@ def test_every_newly_stale_memory_is_listed_short_in_recall(folder, monkeypatch,
 
 
 def test_a_newly_stale_line_without_mender_says_where_to_read_it_whole(monkeypatch, terminal):
-    for name, value in (("check_staleness", lambda: ['[m1] "' + LONG + '" is now marked outdated: a.py changed.']),
+    for name, value in (("check_staleness", lambda *a, **k: ['[m1] "' + LONG + '" is now marked outdated: a.py changed.']),
                         ("embed", lambda text: ["0.1"]), ("run", lambda *a: []), ("project_name", lambda: "shop"),
                         ("where_from", lambda: "Project shop (folder ~/shop)"), ("_team_hits", lambda *a: []),
                         ("_team_on_hold", lambda: []), ("_team_invite", lambda: []), ("_team_needs_git", lambda: []),

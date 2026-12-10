@@ -278,7 +278,7 @@ def test_a_flip_shows_in_recall(installs, monkeypatch):
     engine.ensure_running()
     installs.started_by_another(OLD_STAMP)
     engine.ensure_running()
-    for name, value in (("check_staleness", lambda: []), ("embed", lambda text: ["0.1"]),
+    for name, value in (("check_staleness", lambda *a, **k: []), ("embed", lambda text: ["0.1"]),
                         ("run", lambda *args: []), ("project_name", lambda: "shop"),
                         ("_team_hits", lambda *args: []), ("_team_on_hold", lambda: []),
                         ("_team_invite", lambda: []), ("_setup_memories", lambda *args: []),
@@ -367,8 +367,8 @@ def dashboard(tmp_path, monkeypatch, terminal):
     real_start = ui.start
     monkeypatch.setattr(ui, "start", lambda *a, **k: starts.append((a, k)) or real_start(*a, **k))
     yield {"opened": opened, "starts": starts}
-    if ui._background is not None:
-        ui._background[1].shutdown()
+    if ui._background is not None and ui._background[2].is_alive():  # shutdown() of a server whose loop never ran
+        ui._background[1].shutdown()                                   # (a test that crashed it) waits forever
         ui._background[2].join(5)
 
 
@@ -437,7 +437,7 @@ def test_a_crash_in_the_dashboard_thread_leaves_the_tools_working(dashboard, mon
     first = ADDRESS.search(server.open_dashboard()).group(0)
     ui._background[2].join(5)
     assert crashes and not ui._background[2].is_alive()  # the thread died; the process didn't
-    for name, value in (("check_staleness", lambda: []), ("embed", lambda text: ["0.1"]),
+    for name, value in (("check_staleness", lambda *a, **k: []), ("embed", lambda text: ["0.1"]),
                         ("run", lambda *a: [["m1", "0.91", "Deploys go out on Fridays."]] if a[0] == "MEM.SEARCH"
                          else []),
                         ("project_name", lambda: "shop"), ("_team_hits", lambda *a: []), ("_team_on_hold", lambda: []),
@@ -773,7 +773,7 @@ def test_open_dashboard_against_a_real_engine(scratch_home, monkeypatch, capfd, 
         assert config.STAMP_FILE.read_text(encoding="utf-8") == f"{engine.__version__} {engine.jar_fingerprint()}"
         assert capfd.readouterr().out == ""
     finally:
-        if ui._background is not None:
+        if ui._background is not None and ui._background[2].is_alive():  # never a server whose loop is not running
             ui._background[1].shutdown()
             ui._background[2].join(5)
         if server._db is not None:

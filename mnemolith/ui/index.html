@@ -509,6 +509,7 @@ const TERMINAL_WORDS = {
   noKey: "For your security, this page only works when opened by ",
   noKeyCommand: "mnemolith ui",
   noKeyEnd: ", which gives it a one-time key.",
+  runsMnemolith: "the app that runs Mnemolith (Claude, or your terminal)",
 };
 const PLAIN_WORDS = {
   stopped: "The dashboard stopped. Ask your AI app to open it again.",
@@ -517,6 +518,7 @@ const PLAIN_WORDS = {
   nothingShared: "Open one of your memories below and choose Share with team.",
   noKeyTitle: "Open the dashboard from your AI app",
   noKey: "For your security, this page only works when your AI app opens it, which gives it a one-time key. Ask it to open the dashboard.",
+  runsMnemolith: "the app that runs Mnemolith (such as Claude)",
 };
 
 // ---------- token: arrives after # (never sent to a server or logged), then kept for this tab only ----------
@@ -1459,13 +1461,42 @@ function folderMissingText(a) {
   const f = a.folder_missing;
   if (!f.gone)
     return [`Couldn’t open this project’s folder (${f.path}). `,
-      "Its files weren’t checked, and no memory was marked out of date. On a Mac, Mnemolith may need permission to open it: System Settings → Privacy & Security → Files and Folders."];
+      `Its files weren’t checked, and no memory was marked out of date. On a Mac, ${RUNS_MNEMOLITH} may need permission to open it: System Settings → Privacy & Security → Files and Folders. Then open the dashboard again.`];
   return [`Couldn’t find this project’s folder (${f.path}). `,
     `Its files weren’t checked, and no memory was marked out of date. If you moved the folder, choose Add project and pick it in its new place (keep its name, ${state.project}, so its memories stay with it)${PLAIN ? "" : ", or run mnemolith add in that folder"}.`];
 }
 function folderMissing(a) {
   const [title, body] = folderMissingText(a);
   return h("div", { class: "panel calm", role: "status" }, pip("stale"), h("span", {}, h("strong", {}, title), body));
+}
+
+// Some linked files of current memories couldn't be read (a.couldnt_check: a permission error, or another read
+// error), so those memories weren't checked against them and nothing was changed. Never "every file matches".
+const RUNS_MNEMOLITH = (PLAIN ? PLAIN_WORDS : TERMINAL_WORDS).runsMnemolith;
+const TEAM_UNCHECKED = "Couldn’t check the team memories (the ones shared with everyone on this project) against their files. They stay as they were, and may be out of date. Open the dashboard again later.";
+function couldntCheckText(a) {
+  const c = a.couldnt_check, one = c.files === 1, it = one ? "it" : "them";
+  if (!c.files) return ["Couldn’t check the team memories. ", TEAM_UNCHECKED.slice(TEAM_UNCHECKED.indexOf("They stay"))];
+  const why = c.reason === "permission" ? `no permission to read ${it}`
+    : c.reason === "mixed" && !one ? "no permission to read some of them"
+    : `${one ? "it" : "they"} couldn’t be read`;
+  const todo = c.reason === "other"
+    ? `Check that you can open ${it}, then open the dashboard again.`
+    : `On a Mac, ${RUNS_MNEMOLITH} may need permission to open the folder ${one ? "it’s" : "they’re"} in: System Settings → Privacy & Security → Files and Folders. Or check the file’s permissions. Then open the dashboard again.`;
+  const which = PLAIN ? "" : ` Not checked: ${c.links.slice(0, 3).join(", ")}${c.links.length > 3 ? ` and ${c.links.length - 3} more` : ""}.`;
+  return [`Couldn’t check ${plural(c.files, "linked file")} (${why}). `, `${one ? "It" : "They"} didn’t change any memory: those linked to ${it} stay as they were (unless another of their files changed), and may be out of date until ${one ? "it" : "they"} can be checked again. ${todo}${which}${c.team_failed ? " " + TEAM_UNCHECKED : ""}`];
+}
+function couldntCheck(a) {
+  const [title, body] = couldntCheckText(a);
+  return h("div", { class: "panel calm", role: "status" }, pip("stale"), h("span", {}, h("strong", {}, title), body));
+}
+
+// What "Needs a decision" says when nothing is waiting: "clear" (every linked file was checked and still matches)
+// only when nothing couldn't be checked.
+function emptyAttention(a) {
+  if (a.folder_missing) return "folder";
+  if (a.couldnt_check) return "couldnt";
+  return a.checked_files ? "clear" : "unknown";
 }
 
 function renderAttention() {
@@ -1533,19 +1564,21 @@ function renderAttention() {
   }
 
   if (items.length) {
-    put(sec, head, a.folder_missing ? folderMissing(a) : null,
+    put(sec, head, a.folder_missing ? folderMissing(a) : null, a.couldnt_check ? couldntCheck(a) : null,
       h("p", { class: "lede" }, a.stale.length
         ? (a.stale.some((m) => m.draft)
           ? "These went stale because files they depend on changed, so your AI no longer sees them. Mender drafted fixes where it could: approve them, or decide yourself."
           : "These went stale because files they depend on changed, so your AI no longer sees them. Confirm the ones that are still true and retire the rest.")
         : "Your AI saved facts that may be duplicates or contradict each other. Decide which one to keep, or keep both."),
       h("div", { class: "panel" }, items));
+  } else if (emptyAttention(a) === "folder") {  // the warnings first: a project with only team memories counts 0
+    put(sec, head, folderMissing(a));
+  } else if (emptyAttention(a) === "couldnt") {
+    put(sec, head, couldntCheck(a));
   } else if (state.projects.some((x) => x.name === state.project && totalOf(x) === 0)) {
     put(sec, head, h("div", { class: "panel calm" }, pip("active"),
       h("span", {}, h("strong", {}, "Nothing to decide yet. "), "When a file that a memory depends on changes, the memory shows up here.")));
-  } else if (a.folder_missing) {
-    put(sec, head, folderMissing(a));
-  } else if (a.checked_files) {
+  } else if (emptyAttention(a) === "clear") {
     put(sec, head, h("div", { class: "panel calm" }, pip("active"),
       h("span", {}, h("strong", {}, "Nothing to decide. "), "Every linked file still matches what its memory was based on.")));
   } else {
@@ -1596,6 +1629,20 @@ function teamEdit(m, body, project) {
   box.focus();
 }
 
+// A team row's kind. "unchecked": a current memory with no change found, but a linked file couldn't be read
+// (m.unchecked), so it isn't shown as matching.
+function teamRowKind(m) {
+  if (m.conflicted) return "conflict";
+  if (m.unreadable || m.problem) return "stale";
+  if (m.status !== "active") return "retired";
+  if (m.changed.length) return "stale";
+  return (m.unchecked || []).length ? "unchecked" : "active";
+}
+function uncheckedText(m) {
+  const one = m.unchecked.length === 1;
+  return `Couldn’t check ${PLAIN ? (one ? "a linked file" : `${m.unchecked.length} linked files`) : m.unchecked.join(", ")}: ${one ? "it" : "they"} couldn’t be read. Your AI still uses this memory, and it may be out of date until ${one ? "it" : "they"} can be checked again.`;
+}
+
 function renderTeam() {
   const sec = document.getElementById("team");
   if (!sec) return;
@@ -1623,7 +1670,7 @@ function renderTeam() {
 
   const rows = t.memories.map((m) => {
     const broken = m.unreadable || m.problem;
-    const kind = m.conflicted ? "conflict" : broken ? "stale" : m.status !== "active" ? "retired" : m.changed.length ? "stale" : "active";
+    const kind = teamRowKind(m);
     const actions = h("div", { class: "actions" });
     const body = h("div", {});
     if (m.conflicted) {
@@ -1680,16 +1727,18 @@ function renderTeam() {
         d.drifted ? h("p", { class: "draft-warn" }, driftNote(d)) : null,
         h("p", { class: "draft-reason" }, "Approving changes the memory’s file; you commit it like any change.")));
     }
+    if (kind === "unchecked") body.append(h("p", { class: "flag" }, uncheckedText(m)));
     if (kind === "stale" && !broken) body.append(h("p", { class: "flag" }, m.moved ? `${m.changed.join(", ")}.` : `Possibly outdated for everyone: ${plainReason(m.changed.join(", "), m.files)} since this was confirmed.`));
     if (m.twin && kind !== "retired" && !m.conflicted) body.append(h("p", { class: "close" }, "Says nearly the same as, or disagrees with, ", h("span", { class: "mono" }, m.twin), ". Keep one: reword or retire the other."));
     if (m.close && kind !== "retired" && !m.conflicted) body.append(h("p", { class: "close" }, "Close to your own ", h("span", { class: "mono" }, m.close.id), `: “${m.close.text}”. If they say the same thing, retire yours; if they disagree, talk to your team.`));
     if (actions.childNodes.length) body.append(actions);
     const side = kind === "retired" ? h("span", { class: "word retired" }, m.status)
-      : kind === "active" ? h("span", { style: "display:flex;gap:14px" },
+      : kind === "active" || kind === "unchecked" ? h("span", { style: "display:flex;gap:14px" },
           h("button", { class: "linkish", type: "button", onclick: () => teamEdit(m, body, project) }, "Reword"),
           h("button", { class: "linkish", type: "button", onclick: (e) => teamAct(e.currentTarget, "/api/team/retire", { project, name: m.name }) }, "Retire"))
       : null;
-    return h("div", { class: `team-row ${kind}` }, pip(kind), body, h("span", { class: "side" }, side));
+    const look = kind === "unchecked" ? "stale" : kind;  // amber, never the green all-clear
+    return h("div", { class: `team-row ${look}` }, pip(look), body, h("span", { class: "side" }, side));
   });
 
   const ai = h("button", { class: "linkish", type: "button", onclick: () => teamAct(ai, "/api/team/ai", { project, on: !t.ai }) },

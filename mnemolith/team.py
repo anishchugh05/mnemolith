@@ -1072,14 +1072,16 @@ def shown_reason(text: str, root: Optional[Path] = None) -> str:
     return plain_reason(text, root) if hints.plain() else text
 
 
-def changed(mem: Memory, root: Path) -> List[str]:
+def changed(mem: Memory, root: Path, unread: Optional[list] = None) -> List[str]:
     """What happened to the files this memory depends on since it was last confirmed: ["a.py changed", ...].
-    Files listed without a fingerprint (typed by hand) aren't tracked until the memory is confirmed."""
+    Files listed without a fingerprint (typed by hand) aren't tracked until the memory is confirmed. `unread`, when
+    given, gets the links that couldn't be read (server.UNREADABLE): not changed as far as anyone can tell, but not
+    checked either, so never "still matches"."""
     with search_pass():
-        return _changed(mem, root)
+        return _changed(mem, root, unread)
 
 
-def _changed(mem: Memory, root: Path) -> List[str]:
+def _changed(mem: Memory, root: Path, unread: Optional[list] = None) -> List[str]:
     out = []
     for link, saved in mem.files:
         if not saved:
@@ -1091,6 +1093,8 @@ def _changed(mem: Memory, root: Path) -> List[str]:
             if isinstance(e, pdfpart.Busy):
                 continue  # a PDF that couldn't be read just now: nothing is known, so nothing is said
             now = "missing"  # a file being written, as before
+        if now == server.UNREADABLE and unread is not None:
+            unread.append(link)
         if now in (saved, server.NOT_DOWNLOADED, server.UNREADABLE):  # not downloaded here, or couldn't be read:
             continue                                                   # unchanged, as far as this computer can tell
         what = describe(link, root)
@@ -1376,11 +1380,15 @@ def search(root: Path, vector: List[float], limit: int = 5, floor: float = 0.0) 
 
 def line(mem: Memory, root: Path, score: Optional[float] = None) -> str:
     """A team memory as recall shows it, saying so if the files it depends on changed."""
-    what = changed(mem, root)
+    unread = []
+    what = changed(mem, root, unread)
     if what and hints.plain():
         what = [plain_reason(w, root) for w in what]
     note = f" (possibly outdated: {', '.join(what)} since this was confirmed; check the files before relying on it)" \
         if what else ""
+    if unread and not what:  # never shown as if it matched: its files weren't checked
+        names = ", ".join(plain_link(link, root) if hints.plain() else link for link in unread)
+        note = f" (couldn't check {names}: it may be out of date until {'it' if len(unread) == 1 else 'they'} can be read)"
     sim = f" (similarity {score:.2f})" if score is not None and not hints.plain() else ""
     return f"[{mem.id}]{sim} {mem.one_line}{note}"
 

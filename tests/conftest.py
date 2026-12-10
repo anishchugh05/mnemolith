@@ -77,20 +77,31 @@ def no_engine_by_default(monkeypatch):
     monkeypatch.setattr(server, "_db", _NoEngine())
 
 
-@pytest.fixture(autouse=True)
-def never_the_real_port(monkeypatch):
-    """No test uses the real engine's port (7380), here or in a subprocess it starts. engine.check_scratch refuses it
-    for any run with the fake embedder, which most tests set; tests that start real engines choose their own port."""
-    from mnemolith import config
-    monkeypatch.setattr(config, "PORT", 17380)
-    monkeypatch.setenv("MNEMOLITH_PORT", "17380")
-
-
 def _free_port() -> int:
     import socket
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+@pytest.fixture(scope="session")
+def session_port() -> int:
+    """One free port for this pytest run, never the real engine's (7380). A fixed port here let two runs at once
+    reach each other's engines and hang."""
+    from mnemolith import engine
+    port = _free_port()
+    while port == engine.DEFAULT_PORT:
+        port = _free_port()
+    return port
+
+
+@pytest.fixture(autouse=True)
+def never_the_real_port(monkeypatch, session_port):
+    """No test uses the real engine's port (7380), here or in a subprocess it starts. engine.check_scratch refuses it
+    for any run with the fake embedder, which most tests set; tests that start real engines choose their own port."""
+    from mnemolith import config
+    monkeypatch.setattr(config, "PORT", session_port)
+    monkeypatch.setenv("MNEMOLITH_PORT", str(session_port))
 
 
 def _home_paths(modules, home):

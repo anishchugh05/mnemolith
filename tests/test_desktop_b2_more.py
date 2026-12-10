@@ -206,7 +206,7 @@ def test_list_conflicts_shows_no_similarity_in_plain_words_but_does_for_a_termin
 
 def test_a_team_line_has_no_similarity_in_plain_words(tmp_path, monkeypatch, desktop):
     mem = team.Memory("deploy", tmp_path / "deploy.md", "Deploys go out on Fridays.", {}, [])
-    monkeypatch.setattr(team, "changed", lambda m, root: [])
+    monkeypatch.setattr(team, "changed", lambda m, root, unread=None: [])
     assert team.line(mem, tmp_path, 0.83) == "[team:deploy] Deploys go out on Fridays."
     monkeypatch.setattr(config, "SOURCE", "claude-code")
     monkeypatch.delenv("MNEMOLITH_NO_TERMINAL", raising=False)

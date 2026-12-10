@@ -291,7 +291,7 @@ def test_a_longer_memory_is_cut_and_says_where_to_read_the_rest():
 
 
 def test_recall_shows_an_old_long_memory_cut(monkeypatch):
-    monkeypatch.setattr(server, "check_staleness", lambda: [])
+    monkeypatch.setattr(server, "check_staleness", lambda *a, **k: [])
     monkeypatch.setattr(server, "embed", lambda text: ["0.1"])
     monkeypatch.setattr(server, "project_name", lambda: "shop")
     monkeypatch.setattr(server, "run", lambda *args: [("m1", "0.9", OLD)] if args[0] == "MEM.SEARCH" else [])

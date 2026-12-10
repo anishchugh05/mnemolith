@@ -947,7 +947,7 @@ def test_the_dashboard_shows_an_unchanged_old_hash_document_as_unchanged(home, m
     m = {"id": "m1", "text": "t", "status": "stale", "source": "x", "created_at": "1",
          "files": f"plan.docx@{old},notes.md@{'0' * 40}", "project": "p"}
     monkeypatch.setattr(ui, "repo_for", lambda project: home)
-    monkeypatch.setattr(server, "check_staleness", lambda *a: [])
+    monkeypatch.setattr(server, "check_staleness", lambda *a, **k: [])
     monkeypatch.setattr(ui, "all_memories", lambda: [m])
     monkeypatch.setattr(ui, "last_reason", lambda mid: f"notes.md changed {server.FILE_CHANGE}")
     monkeypatch.setattr(ui, "conflicts", lambda project: [])

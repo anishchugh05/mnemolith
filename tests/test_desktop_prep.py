@@ -485,6 +485,9 @@ SAMPLES = {
                                      True),
     "project_folder_not_saved": ("beta-test", "/work/beta-test", "the folder “beta-test” in your home folder", True),
     "project_folder_unknown": ("beta-test",),
+    # added for the couldn't-check notice (tests/test_couldnt_check.py): linked files that couldn't be read
+    "files_unchecked": (2, "permission"),
+    "team_files_unchecked": (),
 }
 
 C = config.CONTACT_URL
@@ -607,6 +610,14 @@ TERMINAL = {
     "project_folder_unknown": "Not saved: Mnemolith doesn't know where beta-test's folder is, so that memory's files "
                               "can't be checked from here. Nothing changed. Run `mnemolith add` in that folder, or "
                               "use Add project in `mnemolith ui`.",
+    "files_unchecked": "Couldn't check 2 linked files (no permission to read them). They didn't change any memory: "
+                       "those linked to them stay as they were (unless another of their files changed), and may be "
+                       "out of date until they can be checked again. Give this "
+                       "tool (or your terminal app) "
+                       "permission to read them: on a Mac, it may need access in System Settings → Privacy & "
+                       "Security → Files and Folders. Or check their file permissions.",
+    "team_files_unchecked": "Couldn't check the team memories (.mnemolith/ in the repo) against their files. They stay as "
+                      "they were, and may be out of date. Run check_stale again later.",
 }
 
 
