@@ -153,7 +153,7 @@ def stand_in_for_remember(monkeypatch):
                         ("add_memory", lambda *a, **k: ("m9", "possible_conflict", "m2")),
                         ("nearby", lambda *a: (0.91, [("m4", 0.73, "Fridays are deploy days.")],
                                                [("m5", 0.41, "Deploys use the blue pipeline.")])),
-                        ("link_problem", lambda files: ""), ("_remember_repo_location", lambda *a, **k: None)):
+                        ("link_problem", lambda files, root=None: ""), ("_remember_repo_location", lambda *a, **k: None)):
         monkeypatch.setattr(server, name, value)
 
 

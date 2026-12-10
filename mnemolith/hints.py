@@ -76,6 +76,84 @@ def folder_unreadable(path: str, shown: str, saving: bool = False) -> str:
             f"Fix MNEMOLITH_REPO in this tool's MCP settings, or give this tool access to the folder.")
 
 
+def project_folder_unchecked(project: str, path: str, shown: str, gone: bool, n: int) -> str:
+    """The folder recorded for a project (server.project_root) isn't there, or can't be opened, so its memories'
+    linked files weren't checked: nothing was marked out of date. How to point Mnemolith at the folder again: adding
+    it from its new place (repos.add, which takes over the name while the old folder is gone)."""
+    one = n == 1
+    them = f"{n} memor{'y' if one else 'ies'} linked to files"
+    unchecked = f"{them} {'wasn' if one else 'weren'}'t checked and {'it wasn' if one else 'none was'}" + (
+        "'t marked" if one else " marked")
+    linked = f"its {n} linked memor{'y' if one else 'ies'} {'depends' if one else 'depend'}"
+    nothing = f"it didn't mark {'it' if one else 'any of them'} out of date"
+    if plain():
+        if gone:
+            return (f"Mnemolith couldn't find the folder for {project} ({shown}), so it couldn't check whether the "
+                    f"files {linked} on had changed, and {nothing}. If the folder was moved, point Mnemolith "
+                    f"at its new place: open the Mnemolith dashboard, choose Add project and pick the folder there. "
+                    f"Keep its name, {project}, so its memories stay with it.")
+        return (f"Mnemolith couldn't open the folder for {project} ({shown}), so it couldn't check whether the files "
+                f"{linked} on had changed, and {nothing}. On a Mac, {app()} may need permission to open it: "
+                f"System Settings → Privacy & Security → Files and Folders.")
+    if gone:
+        return (f"Couldn't find {project}'s folder ({path}): {unchecked}. If it moved, run `mnemolith add` in the "
+                f"folder's new place (it keeps the name {project}), or use Add project in `mnemolith ui`.")
+    return f"Couldn't open {project}'s folder ({path}): {unchecked}. Give this tool permission to read the folder."
+
+
+def project_folder_unknown(project: str) -> str:
+    """A draft for another project's memory (propose_fix) refused: that project has no recorded folder, so its
+    files can't be looked at, and this session's folder is never used instead."""
+    if plain():
+        return (f"Not saved: Mnemolith doesn't know where the folder for {project} is, so it can't check that "
+                f"memory's files. Nothing changed. To fix it, open the Mnemolith dashboard, choose Add project and "
+                f"pick the {project} folder.")
+    return (f"Not saved: Mnemolith doesn't know where {project}'s folder is, so that memory's files can't be checked "
+            f"from here. Nothing changed. Run `mnemolith add` in that folder, or use Add project in `mnemolith ui`.")
+
+
+def project_folder_not_saved(project: str, path: str, shown: str, gone: bool) -> str:
+    """A save with linked files (remember, propose_fix) refused: the project's recorded folder, where its files are
+    checked (server.project_root), is gone or can't be opened, so they can't be linked there, and no other folder is
+    used instead."""
+    if plain():
+        if gone:
+            return (f"Not saved: Mnemolith couldn't find the folder for {project} ({shown}), where it checks this "
+                    f"project's files, so it can't link them. Nothing changed. If the folder was moved, point "
+                    f"Mnemolith at its new place: open the Mnemolith dashboard, choose Add project and pick the folder "
+                    f"there. Keep its name, {project}, so its memories stay with it.")
+        return (f"Not saved: Mnemolith couldn't open the folder for {project} ({shown}), where it checks this "
+                f"project's files, so it can't link them. Nothing changed. On a Mac, {app()} may need permission to "
+                f"open it: System Settings → Privacy & Security → Files and Folders.")
+    if gone:
+        return (f"Not saved: couldn't find {project}'s folder ({path}), where its files are checked, so they can't be "
+                f"linked. Nothing changed. If it moved, run `mnemolith add` in the folder's new place (it keeps the "
+                f"name {project}), or use Add project in `mnemolith ui`.")
+    return (f"Not saved: couldn't open {project}'s folder ({path}), where its files are checked, so they can't be "
+            f"linked. Nothing changed. Give this tool permission to read the folder.")
+
+
+def project_folder_not_confirmed(memory_id: str, project: str, path: str, shown: str, gone: bool) -> str:
+    """confirm (server.confirm) refused: the project's recorded folder is gone or can't be opened, so the memory's
+    files can't be re-linked there, and no other folder is used instead. How to point Mnemolith at it again, as
+    project_folder_unchecked says it."""
+    if plain():
+        if gone:
+            return (f"Not confirmed: Mnemolith couldn't find the folder for {project} ({shown}), so it can't re-link "
+                    f"{memory_id} to its files. Nothing changed. If the folder was moved, point Mnemolith at its new "
+                    f"place: open the Mnemolith dashboard, choose Add project and pick the folder there. Keep its "
+                    f"name, {project}, so its memories stay with it.")
+        return (f"Not confirmed: Mnemolith couldn't open the folder for {project} ({shown}), so it can't re-link "
+                f"{memory_id} to its files. Nothing changed. On a Mac, {app()} may need permission to open it: "
+                f"System Settings → Privacy & Security → Files and Folders.")
+    if gone:
+        return (f"Not confirmed: couldn't find {project}'s folder ({path}), so {memory_id} can't be re-linked to its "
+                f"files. Nothing changed. If it moved, run `mnemolith add` in the folder's new place (it keeps the "
+                f"name {project}), or use Add project in `mnemolith ui`.")
+    return (f"Not confirmed: couldn't open {project}'s folder ({path}), so {memory_id} can't be re-linked to its "
+            f"files. Nothing changed. Give this tool permission to read the folder.")
+
+
 def old_desktop_connection(shown: str, saving: bool = False) -> str:
     """A Claude Desktop server from claude_desktop_config.json (not the extension) while the Mnemolith extension is
     installed: Claude sees two memory stores, and this one isn't the folder's (server._old_desktop_entry)."""
