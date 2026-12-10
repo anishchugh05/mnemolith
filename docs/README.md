@@ -20,6 +20,7 @@ Copy these files into your GitHub Pages publishing directory, preserving their p
 index.html
 how-it-works.html
 install.html
+beta.html
 about.html
 assets/
   site.css
