@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -124,10 +125,24 @@ def remove(name: str) -> None:
     server.db().set(HIDDEN_KEY + name, str(int(time.time() * 1000)))
 
 
+_picking = threading.Lock()  # one folder window at a time: a second would open behind the first
+
+
 def pick_folder() -> Optional[str]:
     """Opens this computer's own folder picker and returns the chosen path, or None if cancelled.
-    Raises RepoError if there's no picker available (then the user can type a path instead)."""
+    Raises RepoError if there's no picker available, it fails, or one is already open (then the user can type a
+    path instead)."""
+    if not _picking.acquire(blocking=False):
+        raise RepoError("A folder window is already open. Finish with it first, or paste the folder's location.")
+    try:
+        return _pick_folder()
+    finally:
+        _picking.release()
+
+
+def _pick_folder() -> Optional[str]:
     system = platform.system()
+    hide = {}
     if system == "Darwin":
         # "tell me to activate" brings the picker to the front without asking to control another app
         script = ('tell me to activate\n'
@@ -137,21 +152,36 @@ def pick_folder() -> Optional[str]:
         # PowerShell writes in the console's code page unless told otherwise; the path is read back as UTF-8. With no
         # console (started windowless) setting it can fail: the try keeps the picker working, and a name that then
         # doesn't read as UTF-8 is refused below rather than guessed.
+        # A dialog with no owner opens behind the browser. Its owner here is an invisible, off-screen window that is
+        # always on top and has a taskbar button (so the dashboard's "check your taskbar" is true); it's disposed
+        # however the dialog ends. Only the chosen path is written.
         ps = ("try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; "
               "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
               "$d.Description = 'Choose a project folder to add to Mnemolith'; "
-              "if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }")
-        cmd = ["powershell", "-NoProfile", "-Command", ps]
+              "$o = New-Object System.Windows.Forms.Form; $o.Text = 'Mnemolith'; $o.TopMost = $true; "
+              "$o.ShowInTaskbar = $true; $o.Opacity = 0; $o.StartPosition = 'Manual'; $o.Left = -32000; "
+              "$o.Top = -32000; "
+              "try { $o.Show(); $o.Activate(); if ($d.ShowDialog($o) -eq 'OK') { $d.SelectedPath } } "
+              "finally { $o.Dispose(); $d.Dispose() }")
+        cmd = ["powershell", "-NoProfile", "-STA", "-Command", ps]
+        hide = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}  # no console flashing up
     else:
         cmd = ["zenity", "--file-selection", "--directory", "--title=Choose a project folder to add to Mnemolith"]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=600, encoding="utf-8", errors="replace")
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=600, encoding="utf-8", errors="replace",
+                             **hide)
     except FileNotFoundError:
         raise RepoError("This computer can't open a folder chooser here. Paste the folder's location instead.")
-    except subprocess.TimeoutExpired:
-        return None
-    if out.returncode != 0:  # cancelled
-        return None
+    except subprocess.TimeoutExpired:  # the picker is closed with it
+        raise RepoError("The folder window was open for 10 minutes with no folder chosen, so it was closed. "
+                        "Paste the folder's location instead.")
+    if out.returncode != 0:
+        said = (out.stderr or "").strip()
+        # A cancel says nothing, except osascript's "User canceled. (-128)"; zenity's exit 1 is its cancel, whatever
+        # GTK printed. Anything else that exits with an error didn't open, or broke: say so rather than "cancelled".
+        if not said or "(-128)" in said or (cmd[0] == "zenity" and out.returncode == 1):
+            return None
+        raise RepoError("This computer couldn't open a folder window. Paste the folder's location instead.")
     chosen = out.stdout.strip().lstrip("﻿").strip()  # a byte-order mark some shells put first
     if "�" in chosen:  # it didn't read as UTF-8: a guessed path must never be added (or written to)
         raise RepoError("The folder's name couldn't be read from the folder chooser. Paste the folder's location "

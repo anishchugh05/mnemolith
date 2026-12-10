@@ -569,7 +569,8 @@ def test_the_dashboards_connect_for_claude_desktop_asks_for_a_folder():
     start = PAGE.index("function desktopFolderForm(")
     form = PAGE[start:PAGE.index("\n}\n", start)]
     assert "Which folder should Claude Desktop’s memories belong to?" in form
-    assert "/api/pick-folder" in form and "Choose a folder…" in form  # the same picker as Add a project folder
+    # the same picker as Add a project folder
+    assert "pickFolder(pick, line, input)" in form and "Choose a folder…" in form
     assert "{ folder: input.value.trim() }" in form
     assert "if (desktop) { state.desktopFolder = \"\"; renderTools();" in PAGE
 
