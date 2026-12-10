@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import contextvars
 import subprocess
 import threading
@@ -459,14 +460,37 @@ def _folder_files(root: Path, path: str) -> Optional[List[str]]:
     """The files in a linked folder, as repo-relative paths: what git tracks or would track, so build output and
     ignored files don't count. None if there are too many to fingerprint on every recall. Unchanged from before
     folder mode: without a usable git listing (a plain folder, no git, or git failing) it's every file that isn't
-    hidden, not the bounded walk, so a folder's fingerprint never changes with the upgrade."""
+    hidden, not the bounded walk, so a folder's fingerprint never changes with the upgrade.
+    Raises OSError (a permission error) when any part of it can't be listed or looked at: a fingerprint of only
+    the files that could be seen would read as "changed" (and an empty listing as "missing"), so _now says
+    UNREADABLE instead. A file that's gone from the listing (FileNotFoundError) is left out, as before."""
     names = _git_list(root, path)
     if names is None or names == GIT_FAILED:
-        base = root / path
-        names = [p.relative_to(root).as_posix() for p in base.rglob("*")
-                 if p.is_file() and not any(part.startswith(".") for part in p.relative_to(base).parts)]
-    names = [n for n in sorted(names) if not n.startswith(FOLDER + "/") and (root / n).is_file()]
+        names = _walk_files(root, root / path)
+    names = [n for n in sorted(names) if not n.startswith(FOLDER + "/") and _is_file_or_raise(root / n)]
     return names if len(names) <= MAX_FOLDER_FILES else None
+
+
+def _walk_files(root: Path, base: Path) -> List[str]:
+    """Every file under `base` that isn't hidden (nor in a hidden folder), as root-relative paths, as rglob listed
+    them, but raising the first error a folder gives instead of skipping that folder (rglob hides them)."""
+    def fail(error: OSError):
+        raise error
+    out = []
+    for folder, dirs, files in os.walk(base, onerror=fail):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        here = Path(folder)
+        out += [(here / f).relative_to(root).as_posix() for f in files
+                if not f.startswith(".") and _is_file_or_raise(here / f)]
+    return out
+
+
+def _is_file_or_raise(target: Path) -> bool:
+    """is_file, except that an error other than "not there" is raised, not read as False."""
+    try:
+        return stat.S_ISREG(target.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 # A memory can depend on one part of a file instead of the whole file: "shop/api/v1.py#product" follows the
@@ -481,9 +505,15 @@ _NOT_A_DEFINITION = re.compile(r"^\s*(?:return|await|yield|if|elif|else|while|fo
 
 def split_link(root: Path, link: str) -> Tuple[str, str]:
     """"shop/a.py#product" -> ("shop/a.py", "product"); a plain path -> (path, ""). A real file whose name
-    happens to contain # stays whole."""
-    if "#" not in link or (root / link).exists():
+    happens to contain # stays whole. A path that can't be looked at (a permission error on a folder above it, which
+    Python before 3.14 raises) is split as usual: reading it then gives server.UNREADABLE, never an error here."""
+    if "#" not in link:
         return link, ""
+    try:
+        if (root / link).exists():
+            return link, ""
+    except OSError:
+        pass
     path, _, name = link.rpartition("#")
     return (path, name.strip()) if path and name.strip() else (link, "")
 
@@ -690,8 +720,9 @@ def _part_print(target: Path, path: str, name: str, like: Optional[str] = None, 
 
 
 def _now(root: Path, link: str, like: Optional[str] = None, changing: bool = False) -> str:
-    """The fingerprint of a linked file, folder or part of a file as it is now; "missing" if it's gone (or, for
-    a folder, empty or too big to follow). A folder's fingerprint covers the names and contents of its files, by
+    """The fingerprint of a linked file, folder or part of a file as it is now; "missing" if it's certainly gone
+    (server.absent; or, for a folder, empty or too big to follow); server.UNREADABLE if it may be there but
+    couldn't be read (a permission error, a folder that can't be listed). A folder's fingerprint covers the names and contents of its files, by
     their bytes. server.NOT_DOWNLOADED for a cloud file not on this computer, or a folder holding
     one: never read. `like`: the saved fingerprint it will be compared with (see _file_print and _part_print). `changing`: a
     file that kept changing, or a PDF that couldn't be read just now, raises server.FileChanging instead."""
@@ -700,16 +731,21 @@ def _now(root: Path, link: str, like: Optional[str] = None, changing: bool = Fal
         target = root / path
         if name:
             if not target.is_file():
-                return "missing"
+                return server.absent(target, root)
             if server.not_downloaded(target):
                 return server.NOT_DOWNLOADED
             return _part_print(target, path, name, like)
         if target.is_file():
             return server.NOT_DOWNLOADED if server.not_downloaded(target) else _file_print(target, like=like)
         if not target.is_dir():
-            return "missing"
+            return server.absent(target, root)
         names = _folder_files(root, path)
         if not names:
+            try:
+                with os.scandir(target) as entries:  # empty, or can't be listed (then it isn't known to be empty)
+                    next(entries, None)
+            except OSError:
+                return server.UNREADABLE
             return "missing"
         if any(server.not_downloaded(root / file) for file in names):
             return server.NOT_DOWNLOADED  # its fingerprint would need every file's bytes
@@ -722,7 +758,9 @@ def _now(root: Path, link: str, like: Optional[str] = None, changing: bool = Fal
     except OSError as e:
         if changing and isinstance(e, server.FileChanging):
             raise
-        return "missing"
+        if isinstance(e, (FileNotFoundError, NotADirectoryError)):  # gone while it was looked at
+            return server.absent(root / split_link(root, link)[0], root)
+        return server.UNREADABLE  # a permission error, or any other: whether it's there is unknown
 
 
 MAX_MOVE_SEARCH = 4000  # files looked through when a linked file is gone, to see where it went
@@ -1053,8 +1091,8 @@ def _changed(mem: Memory, root: Path) -> List[str]:
             if isinstance(e, pdfpart.Busy):
                 continue  # a PDF that couldn't be read just now: nothing is known, so nothing is said
             now = "missing"  # a file being written, as before
-        if now in (saved, server.NOT_DOWNLOADED):  # not downloaded here: unchanged, as far as this computer can tell
-            continue
+        if now in (saved, server.NOT_DOWNLOADED, server.UNREADABLE):  # not downloaded here, or couldn't be read:
+            continue                                                   # unchanged, as far as this computer can tell
         what = describe(link, root)
         if now != "missing":
             out.append(f"{what} changed")
@@ -1123,13 +1161,16 @@ def _relink(root: Path, mem: Memory) -> None:
 
 
 def _refuse_not_downloaded(files, root: Optional[Path] = None) -> None:
-    """A fingerprint can't be recorded for a file that isn't downloaded (or that Windows couldn't say about): say
-    so, and change nothing."""
+    """A fingerprint can't be recorded for a file that isn't downloaded (or that Windows couldn't say about), or
+    that couldn't be read: say so, and change nothing."""
     online = [link for link, now in files if now == server.NOT_DOWNLOADED]
     if online:
         raise TeamError(server.not_here_sentence(
             [(link, server.cloud_state(root / split_link(root, link)[0]) if root else server.ONLINE)
              for link in online]))
+    unread = [link for link, now in files if now == server.UNREADABLE]
+    if unread:  # never recorded as "missing" (it may be there) or with a guess
+        raise TeamError(server.unreadable_sentence(unread))
 
 
 def confirm(root: Path, name: str, by: str = "") -> Memory:
@@ -2253,6 +2294,8 @@ def pr_check(root: Path, base: str) -> List[dict]:
                         now = _now(root, link, changing=True)
                     except server.FileChanging:  # a PDF that couldn't be read just now: nothing to say about it
                         continue
+                    if now == server.UNREADABLE:
+                        continue  # couldn't be read: nothing to say about it
                 else:
                     if server.not_downloaded(root / path):
                         continue  # not on this computer: nothing to compare it with

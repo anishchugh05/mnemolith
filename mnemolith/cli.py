@@ -173,18 +173,21 @@ def cmd_mender(args) -> int:
 def cmd_mend(args) -> int:
     """Drafts fixes for this project's stale memories now and lists them."""
     from . import mender
-    from .server import EngineDown, check_staleness, git_toplevel, project_name, repo_root, run, store_down
+    from .server import (EngineDown, check_staleness, couldnt_check_note, folder_unchecked, git_toplevel,
+                         project_name, project_root, run, store_down)
     if not config.mender_enabled():
         print("Mender is off. Turn it on with `mnemolith mender on`.")
         return 1
-    root = repo_root()
     if git_toplevel() is None:  # mender.refresh drafts no rule drafts there and keeps your AI tool's
         print("This folder isn't in a git repo, so Mender's rules can't draft fixes here: they compare the saved "
               "version of each file from git history. Your AI tool can still draft them (propose_fix).\n")
     try:
         check_staleness()
         project = project_name()
-        drafts = mender.refresh(project, root)
+        root, problem = project_root(project)  # the project's own folder, as check_staleness used
+        if folder_unchecked:
+            print("\n".join(couldnt_check_note()) + "\n")
+        drafts = mender.refresh(project, None if problem else root)
         stale = [r for r in run("MEM.LIST", project, "STATUS", "stale")
                  if mender.needs_decision({"id": r[0], "status": r[1]})]
     except EngineDown as e:
@@ -268,10 +271,11 @@ def cmd_status(args) -> int:
         waiting = 0
         if state == "ours":
             from . import mender
-            from .server import check_staleness, repo_root
+            from .server import check_staleness, project_root
             try:  # check the files first, so this counts drafts for what's stale right now
                 check_staleness()
-                mender.refresh(project, repo_root())
+                root, problem = project_root(project)  # the project's own folder, as check_staleness used
+                mender.refresh(project, None if problem else root)
             except Exception:
                 pass
             waiting = mender.waiting(project)

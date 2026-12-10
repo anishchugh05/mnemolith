@@ -690,15 +690,26 @@ function linkLabel(f) {
 }
 const linkLabels = (files) => files.map(linkLabel);
 
+// A linked file of a stale memory as it is now, in a word. "missing": the file is certainly gone (a part link whose
+// whole file is gone too); "part not found": the file is there without the part; "couldn't check": it may be there
+// but couldn't be read (no permission), so it counts as unchanged; "not downloaded": a cloud file, never read.
+function diffWord(f) {
+  if (f.now === "not downloaded") return "not downloaded (not compared)";
+  if (f.now === "couldn't read") return "couldn't check";
+  if (f.now === "missing" && f.file_gone) return "missing";  // certainly gone, even if it was saved as missing
+  if (f.now === "missing" && f.part) return "part not found";  // its file is there (or couldn't be checked)
+  if (f.now === f.hash) return "unchanged";  // e.g. a folder link, saved as missing and still a folder
+  return f.now === "missing" ? "missing" : "changed";
+}
+
 // Each linked file of a stale memory, and whether it changed since the memory was saved
 function diff(files) {
   const known = files.filter((f) => f.now !== undefined);
   if (!known.length) return null;
   return h("div", { class: "diff", role: "table", "aria-label": "Linked files, and whether each changed" },
     known.map((f) => {
-      const online = f.now === "not downloaded";  // a cloud file kept online only: never read, counts as unchanged
-      const changed = f.now !== f.hash && !online;
-      const word = online ? "not downloaded (not compared)" : !changed ? "unchanged" : f.now !== "missing" ? "changed" : f.part ? "part not found" : "deleted or moved";
+      const word = diffWord(f);
+      const changed = ["changed", "missing", "part not found"].includes(word);
       return h("div", { role: "row", style: "display:contents" },
         h("span", { class: "path", role: "cell" }, linkLabel(f)),
         h("span", { class: "hashes", role: "cell" }, h("span", { class: changed ? "now" : "same" }, word)));
@@ -1442,6 +1453,21 @@ function draftBox(m, actions, fold) {
   return box;
 }
 
+// The project's folder, as recorded, is gone or can't be opened: its files weren't checked and nothing was marked.
+// How to point Mnemolith at it again: Add project from its new place (the name stays the folder's).
+function folderMissingText(a) {
+  const f = a.folder_missing;
+  if (!f.gone)
+    return [`Couldn’t open this project’s folder (${f.path}). `,
+      "Its files weren’t checked, and no memory was marked out of date. On a Mac, Mnemolith may need permission to open it: System Settings → Privacy & Security → Files and Folders."];
+  return [`Couldn’t find this project’s folder (${f.path}). `,
+    `Its files weren’t checked, and no memory was marked out of date. If you moved the folder, choose Add project and pick it in its new place (keep its name, ${state.project}, so its memories stay with it)${PLAIN ? "" : ", or run mnemolith add in that folder"}.`];
+}
+function folderMissing(a) {
+  const [title, body] = folderMissingText(a);
+  return h("div", { class: "panel calm", role: "status" }, pip("stale"), h("span", {}, h("strong", {}, title), body));
+}
+
 function renderAttention() {
   const sec = document.getElementById("attention");
   const a = state.attention;
@@ -1507,7 +1533,7 @@ function renderAttention() {
   }
 
   if (items.length) {
-    put(sec, head,
+    put(sec, head, a.folder_missing ? folderMissing(a) : null,
       h("p", { class: "lede" }, a.stale.length
         ? (a.stale.some((m) => m.draft)
           ? "These went stale because files they depend on changed, so your AI no longer sees them. Mender drafted fixes where it could: approve them, or decide yourself."
@@ -1517,6 +1543,8 @@ function renderAttention() {
   } else if (state.projects.some((x) => x.name === state.project && totalOf(x) === 0)) {
     put(sec, head, h("div", { class: "panel calm" }, pip("active"),
       h("span", {}, h("strong", {}, "Nothing to decide yet. "), "When a file that a memory depends on changes, the memory shows up here.")));
+  } else if (a.folder_missing) {
+    put(sec, head, folderMissing(a));
   } else if (a.checked_files) {
     put(sec, head, h("div", { class: "panel calm" }, pip("active"),
       h("span", {}, h("strong", {}, "Nothing to decide. "), "Every linked file still matches what its memory was based on.")));

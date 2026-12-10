@@ -143,7 +143,8 @@ def test_a_file_that_keeps_changing_is_not_missing_and_its_memory_is_not_flagged
     monkeypatch.setattr(server, "run", run)
     changing(monkeypatch, f, times=99)
     assert server.content_hashes(["plan.pdf"], home, changing=True) == {"plan.pdf": server.CHANGING}
-    assert server.content_hashes(["plan.pdf"], home) == {"plan.pdf": "missing"}  # what other callers always got
+    # other callers: a file being written may well be there, so it's never "missing" (false-deleted fix)
+    assert server.content_hashes(["plan.pdf"], home) == {"plan.pdf": server.UNREADABLE}
     assert server.check_staleness("notes", home) == [] and mems["m1"]["status"] == "active"
     monkeypatch.setattr(server, "open", builtins.open)  # the writer is done: the next check decides
     assert server.check_staleness("notes", home) and mems["m1"]["status"] == "stale"

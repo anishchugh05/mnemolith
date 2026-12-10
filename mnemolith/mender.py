@@ -148,7 +148,8 @@ def _binary_changed(root: Path, path: str, saved: str) -> bool:
             return False
     except server.NotDownloaded:
         return False  # never read; content_hashes below would say NOT_DOWNLOADED, which isn't a change
-    return server.content_hashes([path], root, like={path: saved})[path] not in (saved, server.NOT_DOWNLOADED)
+    return server.content_hashes([path], root, like={path: saved})[path] not in (  # unread: can't tell
+        saved, server.NOT_DOWNLOADED, server.UNREADABLE)
 
 
 def get_memory(memory_id: str) -> Optional[dict]:
@@ -189,6 +190,12 @@ def current_version(root: Path, path: str) -> Optional[str]:
         return p.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+
+
+def _unread(root: Path, path: str) -> bool:
+    """Whether a linked file may be there but couldn't be read (server.UNREADABLE: a permission error, a folder
+    that can't be listed)."""
+    return server.content_hashes([path], root).get(path) == server.UNREADABLE
 
 
 def _inside(root: Path, path: str) -> Optional[Path]:
@@ -583,6 +590,8 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
                                     like={p: saved for link, p, saved in links if link == p})
     if server.CHANGING in current.values():
         return None  # a file is being written right now: read as "missing", it would be drafted as deleted
+    if server.UNREADABLE in current.values():
+        return None  # a file couldn't be read: whether it changed (or is there at all) is unknown
     key_words = _key_words(text)
     new_text = text
     files, evidence, swaps_used = [], [], []
@@ -778,7 +787,10 @@ def change_evidence(memory: dict, root: Path, limit: int = 8) -> List[dict]:
             out.append(_not_downloaded_evidence(root, path))
             continue
         old, now = old_version(root, saved), current_version(root, path)
-        if now is None and not (root / path).exists():
+        if now is None and _unread(root, path):  # may be there: never called deleted
+            out.append({"kind": "file", "label": f"{path} couldn't be read, so it wasn't compared", "detail": ""})
+            continue
+        if now is None and server.certainly_gone(root / path, root):
             moved = find_move(root, path, saved)
             out.append({"kind": "file", "label": f"{path} moved to {moved}" if moved else f"{path} was deleted", "detail": ""})
             if moved and _binary_changed(root, moved, saved):
@@ -849,7 +861,8 @@ def drifted(draft: dict, root: Path) -> bool:
     if not saved:
         return False
     now = server.content_hashes(list(saved), root, like=saved)
-    return any(now[f] not in (h, server.NOT_DOWNLOADED) for f, h in saved.items())  # not downloaded: can't tell
+    return any(now[f] not in (h, server.NOT_DOWNLOADED, server.UNREADABLE)  # not downloaded or unread: can't tell
+               for f, h in saved.items())
 
 
 def drift_message(draft: dict) -> str:
@@ -979,6 +992,9 @@ def propose(memory_id: str, new_text: str, reason: str, still_true: bool, by: st
     if problem:
         return f"Not saved: {problem}"
     paths = [p for p in paths if _inside(root, _file_of(root, p)) is not None]
+    unread = [p for p in paths if server.content_hashes([p], root)[p] == server.UNREADABLE]
+    if unread:  # is_file is False for a file that can't be read: never called missing, never drafted on a guess
+        return server.unreadable_sentence(unread)
     missing = [p for p in paths if not (root / _file_of(root, p)).is_file()]
     if missing:
         return f"These files don't exist: {', '.join(missing)}. Pass the files the new fact depends on now."
@@ -1045,7 +1061,13 @@ def approve(project: str, memory_id: str, root: Optional[Path], text: Optional[s
         raise Refused(409, f"The dashboard doesn't know where the {project} repo is yet. Add it with Add project.")
     if drifted(draft, root):
         raise Refused(409, drift_message(draft))
-    files = [f for f in draft.get("files", []) if (root / _file_of(root, f)).is_file()]
+    links = list(draft.get("files", []))
+    now = server.content_hashes(links, root) if links else {}
+    unread = [f for f in links if now[f] == server.UNREADABLE]
+    if unread:  # never dropped (is_file is False for a file that can't be read) nor saved: nothing changes
+        raise Refused(409, server.unreadable_sentence(unread))
+    # only a file that's certainly gone is left out (a gone part is refused by _refuse_gone_parts below)
+    files = [f for f in links if not server.certainly_gone(root / _file_of(root, f), root)]
     who = by_label(draft.get("by", ""))
     before = {"old_id": memory_id, "old_reason": server.status_reason(memory_id), "old_files": memory.get("files", ""),
               "by": draft.get("by", ""), "draft": draft}
@@ -1218,7 +1240,9 @@ def describe_stale(project: str, root: Optional[Path], limit: int = 10) -> str:
             for link, path, saved in _file_links(root, personal_as_memory(root, memory)["files"]):
                 now = current_version(root, path)
                 old = old_version(root, saved)
-                if now is None and not (root / path).exists():
+                if now is None and _unread(root, path):  # may be there: never called deleted
+                    lines.append(f"  {path}: couldn't be read just now, so it wasn't compared.")
+                elif now is None and server.certainly_gone(root / path, root):
                     moved = find_move(root, path, saved)
                     lines.append(f"  {path}: deleted" + (f" (looks moved to {moved})" if moved else ""))
                 elif _binary_changed(root, path, saved):

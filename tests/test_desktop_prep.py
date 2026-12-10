@@ -479,6 +479,12 @@ SAMPLES = {
     "none_match": ("shop", 5),
     "old_connection_also": (),
     "no_current_memories": ("shop", 2),
+    # added for the false-deleted fix (tests/test_false_deleted.py): a project's recorded folder that's gone
+    "project_folder_unchecked": ("beta-test", "/work/beta-test", "the folder “beta-test” in your home folder", True, 4),
+    "project_folder_not_confirmed": ("m7", "beta-test", "/work/beta-test", "the folder “beta-test” in your home folder",
+                                     True),
+    "project_folder_not_saved": ("beta-test", "/work/beta-test", "the folder “beta-test” in your home folder", True),
+    "project_folder_unknown": ("beta-test",),
 }
 
 C = config.CONTACT_URL
@@ -586,6 +592,21 @@ TERMINAL = {
     "none_match": "None of this project's 5 memories match this.",
     "no_current_memories": "No current memories match this: project shop has no current memories, only 2 older "
                            "memories that were retired, replaced or marked possibly outdated.",
+    "project_folder_unchecked": "Couldn't find beta-test's folder (/work/beta-test): 4 memories linked to files "
+                                "weren't checked and none was marked. If it moved, run `mnemolith add` in the "
+                                "folder's new place (it keeps the name beta-test), or use Add project in "
+                                "`mnemolith ui`.",
+    "project_folder_not_confirmed": "Not confirmed: couldn't find beta-test's folder (/work/beta-test), so m7 can't be "
+                                    "re-linked to its files. Nothing changed. If it moved, run `mnemolith add` in the "
+                                    "folder's new place (it keeps the name beta-test), or use Add project in "
+                                    "`mnemolith ui`.",
+    "project_folder_not_saved": "Not saved: couldn't find beta-test's folder (/work/beta-test), where its files are "
+                                "checked, so they can't be linked. Nothing changed. If it moved, run `mnemolith add` "
+                                "in the folder's new place (it keeps the name beta-test), or use Add project in "
+                                "`mnemolith ui`.",
+    "project_folder_unknown": "Not saved: Mnemolith doesn't know where beta-test's folder is, so that memory's files "
+                              "can't be checked from here. Nothing changed. Run `mnemolith add` in that folder, or "
+                              "use Add project in `mnemolith ui`.",
 }
 
 

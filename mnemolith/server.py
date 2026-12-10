@@ -348,12 +348,17 @@ def _remember_repo_location(project: str, folder: Optional[Path] = None) -> None
     """Records where this project's repo lives (once per session), so `mnemolith ui`, which runs
     from anywhere, can still check its memories' files. Best effort: never gets in the AI's way.
     A git repo is recorded whenever it's used; a plain folder only when given (remember does, when a memory
-    with linked files is saved there), so opening an AI tool in your home folder doesn't add it."""
+    with linked files is saved there), so opening an AI tool in your home folder doesn't add it. Only a project
+    with no recorded folder is recorded here. A recorded folder is never replaced, whether it's there, can't be
+    opened or is gone: a second repo with the same name, or MNEMOLITH_PROJECT, would have its own files checked
+    instead. Only `mnemolith add` and the dashboard's Add project point a project at a new folder (repos.add)."""
     top = folder or git_toplevel()
     if top is None or (project, str(top)) in _registered:
         return
     _registered.add((project, str(top)))
     try:
+        if db().get(REPO_KEY + project):
+            return  # never take over a project's folder, even a gone one: `mnemolith add` and Add project move it
         db().set(REPO_KEY + project, str(top))
     except Exception:
         _registered.discard((project, str(top)))
@@ -365,13 +370,12 @@ AUTO_KEY = "mnemolith:auto:"  # mnemolith:auto:<project> -> "1" while its locati
 def _remember_folder_location(project: str, folder: Path) -> None:
     """Records a plain folder's location for the dashboard, marked as recorded automatically (AUTO_KEY), so it
     never becomes the project of the folders below it (see _added_folder). Nothing is written if the name already
-    holds this folder (added on purpose, or recorded before), or another folder that still exists (as repos.add
-    refuses a name clash). Best effort."""
+    has a folder, this one or another (there, unreadable or gone): only `mnemolith add` and Add project move a
+    project. Best effort."""
     if (project, str(folder)) in _registered:
         return
     try:
-        existing = db().get(REPO_KEY + project)
-        if existing and (Path(existing).resolve() == folder.resolve() or Path(existing).is_dir()):
+        if db().get(REPO_KEY + project):
             _registered.add((project, str(folder)))
             return
         db().set(AUTO_KEY + project, "1")  # the marker first: if the next write fails, the folder can't look added
@@ -808,6 +812,49 @@ def not_here_sentence(items) -> str:
 
 
 CHANGING = "changing"  # content_hashes(changing=True): a file that kept changing while it was hashed (FileChanging)
+# content_hashes and team._now: a linked file that may well be there but couldn't be read (a permission error, such
+# as EACCES or macOS privacy protection's EPERM, a folder on its path that can't be listed, any other read error).
+# Never "missing": its saved hash is kept, it's never called deleted, and no link is saved with it.
+UNREADABLE = "couldn't read"
+
+
+def certainly_gone(target: Path, root: Path) -> bool:
+    """Whether `target` is certainly not there: the system says there's no such file (FileNotFoundError, or
+    NotADirectoryError: a folder on its path is a file), and the nearest folder above it that exists, inside `root`,
+    can be listed. A permission error (EACCES, or EPERM from macOS's privacy protection), a folder that can't be
+    listed, `root` itself not being there, or any other error: not certain, so False."""
+    try:
+        target.stat()
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        return False
+    folder = target.parent
+    while True:
+        try:
+            with os.scandir(folder) as entries:
+                next(entries, None)
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            if folder == root or folder == folder.parent or root not in folder.parents:
+                return False  # the project's own folder isn't there: nothing in it can be called gone
+            folder = folder.parent
+        except OSError:
+            return False
+
+
+def absent(target: Path, root: Path) -> str:
+    """For a linked path that couldn't be hashed as a file: "missing" when it's certainly gone (certainly_gone), or
+    there but not a file (a folder: a file link finds nothing). Anything else is UNREADABLE: a permission error says
+    nothing about whether the file is there."""
+    if certainly_gone(target, root):
+        return "missing"
+    try:
+        target.stat()
+        return "missing"  # there, but a folder (or another thing that isn't a file)
+    except OSError:
+        return UNREADABLE
 
 
 class FileBusy(ValueError):
@@ -818,6 +865,26 @@ class FileBusy(ValueError):
 class NotDownloadedFile(FileBusy):
     """Raised by link_files for a cloud file that isn't on this computer: it can't be hashed without downloading
     it, so nothing is saved. A FileBusy, so every caller that shows FileBusy's message shows this one."""
+
+
+class NotInProjectFolder(FileBusy):
+    """Raised by links_root when a save's links can't be hashed in the project's own folder (project_root): that
+    folder is gone or can't be opened, or a linked file isn't there. A FileBusy, so every caller that shows
+    FileBusy's message shows this one, and nothing is saved."""
+
+
+class UnreadableFile(FileBusy):
+    """Raised by link_files for a file that may be there but couldn't be read (UNREADABLE): nothing may be saved
+    with a hash that isn't the file's. A FileBusy, so every caller that shows FileBusy's message shows this one."""
+
+
+def unreadable_sentence(names) -> str:
+    """Why links to files that couldn't be read aren't saved. Ends with "Nothing changed."."""
+    one = len(names) == 1
+    return (f"Not saved: {' and '.join(names)} couldn't be read just now (no permission to open "
+            f"{'it' if one else 'them'} or {'its' if one else 'their'} folder, or another read error), so "
+            f"Mnemolith can't tell what {'it says' if one else 'they say'}. On a Mac, the app may need permission "
+            f"to open the folder: System Settings → Privacy & Security → Files and Folders. Nothing changed.")
 
 
 def file_hash(path: Path, stop=None, like: Optional[str] = None) -> str:
@@ -836,15 +903,16 @@ def file_hash(path: Path, stop=None, like: Optional[str] = None) -> str:
 
 def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool = False,
                    like: Optional[dict] = None) -> dict:
-    """link -> hash of what it points at now, or "missing". A whole file gets file_hash (its git blob hash, or a
-    document's content hash); a part of a file ("a.py#product", see team.split_link) gets the same hash of that
-    part that team memories use (12 hex, or for a Word section, Excel sheet or PDF page "c1-" + 12 hex). `like`
-    (link -> saved hash) makes each hash the kind its saved one is (file_hash, team.as_before), for callers that
-    compare with it.
-    A file that kept changing while it was read (FileChanging) is "missing", like any file that can't be read,
-    unless the caller asks for `changing`: then it's CHANGING. Only callers that handle it ask (check_staleness,
-    link_files, confirm, Mender's rules). A cloud file that isn't on this computer is NOT_DOWNLOADED, and is
-    never read (Windows only, see CLOUD_FILES)."""
+    """link -> hash of what it points at now, "missing" or UNREADABLE. A whole file gets file_hash (its git blob
+    hash, or a document's content hash); a part of a file ("a.py#product", see team.split_link) gets the same hash
+    of that part that team memories use (12 hex, or for a Word section, Excel sheet or PDF page "c1-" + 12 hex).
+    `like` (link -> saved hash) makes each hash the kind its saved one is (file_hash, team.as_before), for callers
+    that compare with it.
+    "missing" only when the file is certainly gone (absent), or for a part the file doesn't have. A file that
+    can't be read (a permission error, a folder that can't be listed) is UNREADABLE. A file that kept changing
+    while it was read (FileChanging) is UNREADABLE too, unless the caller asks for `changing`: then it's CHANGING.
+    Only callers that handle it ask (check_staleness, link_files, confirm, Mender's rules). A cloud file that isn't
+    on this computer is NOT_DOWNLOADED, and is never read (Windows only, see CLOUD_FILES)."""
     from . import team  # team imports this module
     root = root or repo_root()
     result = {}
@@ -853,7 +921,7 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
         path, name = team.split_link(root, p)
         try:
             if not (root / path).is_file():
-                result[p] = "missing"
+                result[p] = absent(root / path, root)
             elif not_downloaded(root / path):
                 result[p] = NOT_DOWNLOADED
             elif p in pages:
@@ -867,7 +935,12 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
         except NotDownloaded:
             result[p] = NOT_DOWNLOADED  # it went online only while it was looked at
         except OSError as e:
-            result[p] = CHANGING if changing and isinstance(e, FileChanging) else "missing"
+            if changing and isinstance(e, FileChanging):
+                result[p] = CHANGING
+            elif isinstance(e, (FileNotFoundError, NotADirectoryError)):  # gone while it was looked at
+                result[p] = absent(root / path, root)
+            else:
+                result[p] = UNREADABLE  # a permission error, or any other: whether it's there is unknown
     return result
 
 
@@ -883,8 +956,11 @@ def _pdf_pages(paths: List[str], root: Path, like: dict) -> dict:
             by_file.setdefault(path, []).append((p, name))
     out = {}
     for path, links in by_file.items():
-        if len(links) < 2 or not (root / path).is_file() or not_downloaded(root / path):
-            continue
+        try:
+            if len(links) < 2 or not (root / path).is_file() or not_downloaded(root / path):
+                continue  # content_hashes looks at each link on its own
+        except OSError:
+            continue  # (before Python 3.14 is_file raises a permission error)
         try:
             states = pdfpart.page_states(root / path, [name for _, name in links])
             out.update({p: states[name] if dochash.marked(states[name]) else "missing" for p, name in links})
@@ -1009,11 +1085,53 @@ def document_part_problem(target: Path, path: str, name: str) -> str:
     return f"page {n} of {path} has no text (a scanned page?): {whole}."
 
 
+def links_root(paths: List[str], project: Optional[str] = None) -> tuple:
+    """For a save in this session with links: (the folder they're hashed in, the links relative to it). That's the
+    folder check_staleness will check them in (project_root): the project's recorded folder when it has one, else
+    this session's (repo_root). Paths are made relative to the session's folder first, so the same link points at
+    the same file in the recorded folder. Raises NotInProjectFolder when the recorded folder is gone or can't be
+    opened (whatever this folder is called: only `mnemolith add` or Add project move a project), or when the
+    session isn't in it and a linked file isn't there: a link is never hashed in a folder it won't be checked in.
+    `project`: the project whose folder it is (propose_fix passes the memory's own), else this session's. Another
+    project with no recorded folder raises NotInProjectFolder: this session's folder is never used for it."""
+    from . import team
+    session = repo_root()
+    rel = [relative(p, session) for p in paths if p.strip()]
+    own = project_name()
+    project = project or own
+    if not recorded_folder(project):
+        if project != own:
+            raise NotInProjectFolder(hints.project_folder_unknown(project))
+        return session, rel
+    folder, problem = project_root(project)
+    if problem:
+        raise NotInProjectFolder(hints.project_folder_not_saved(project, str(folder), shown_folder(folder),
+                                                                problem == "gone"))
+    try:
+        if folder.resolve() == session.resolve():
+            return folder, rel
+    except OSError:
+        pass
+    gone = [p for p in rel if certainly_gone(folder / team.split_link(folder, p)[0], folder)]
+    if gone:
+        one = len(gone) == 1
+        where = (f"another folder with the same name ({shown_folder(session)})" if session.name == project else
+                 f"another folder ({shown_folder(session)})")
+        raise NotInProjectFolder(
+            f"Not saved: {' and '.join(gone)} {'is' if one else 'are'}n't in {project}'s folder "
+            f"({shown_folder(folder)}), where Mnemolith checks this project's files. This session is in {where}, "
+            f"and a file there would be called deleted at the next check. Link files that are in {project}'s "
+            f"folder, or save this from there. Nothing changed.")
+    return folder, rel
+
+
 def link_files(paths: List[str], root: Optional[Path] = None) -> str:
     """["a.py", "b.yml#timeout"] -> "a.py@<hash>,b.yml#timeout@<hash>": the files (or parts of files) plus a
-    snapshot of their contents."""
-    root = root or repo_root()
-    rel = [relative(p, root) for p in paths if p.strip()]
+    snapshot of their contents. Without `root`, in the folder they'll be checked in (links_root)."""
+    if root is None:
+        root, rel = links_root(paths)
+    else:
+        rel = [relative(p, root) for p in paths if p.strip()]
     hashes = content_hashes(rel, root, changing=True)
     busy = [p for p in rel if hashes[p] == CHANGING]
     if busy:  # never save "missing" (or a guess) for a file that's there: the memory would be flagged for nothing
@@ -1024,6 +1142,9 @@ def link_files(paths: List[str], root: Optional[Path] = None) -> str:
         from . import team
         raise NotDownloadedFile("Not saved: " + not_here_sentence(
             [(p, cloud_state(root / team.split_link(root, p)[0])) for p in online]))
+    unread = [p for p in rel if hashes[p] == UNREADABLE]
+    if unread:  # never saved as "missing" (it may be there) or with a guess
+        raise UnreadableFile(unreadable_sentence(unread))
     if AS_GIT_STORES:
         hashes = {p: _as_git_has_it(root, p, h) for p, h in hashes.items()}
     return ",".join(f"{p}@{hashes[p]}" for p in rel)
@@ -1110,20 +1231,101 @@ def not_downloaded_note(links_by_memory: dict, unsure=frozenset(), root: Optiona
     return out
 
 
+checked_root = [None]  # the folder the last check_staleness looked in
+couldnt_read = {}  # memory id -> its links to files that couldn't be read (UNREADABLE), from the last check_staleness
+folder_unchecked = {}  # the last check_staleness, when the project's recorded folder is gone or can't be opened:
+                       # {"project", "folder", "gone": True if it isn't there, "memories": the ids not checked}
+
+
+def recorded_folder(project: str) -> str:
+    """The folder recorded for `project` (REPO_KEY: `mnemolith add`, the dashboard, or a session that saved linked
+    memories there), or "" when there's none (no key, or an empty one). Raises EngineDown when the engine couldn't be
+    asked: a failed lookup never reads as "no folder", which would check the caller's own folder instead."""
+    try:
+        return db().get(REPO_KEY + project) or ""
+    except Exception as e:
+        raise EngineDown(f"its engine couldn't be asked where {project}'s folder is ({e}).")
+
+
+def folder_state(folder) -> str:
+    """"" when `folder` can be listed, "gone" when it isn't there (FileNotFoundError, or NotADirectoryError: it or
+    a folder above it is a file), "unreadable" for any other error (a permission error: it may well be there)."""
+    try:
+        with os.scandir(folder) as entries:  # what macOS's folder permission refuses (see _folder_problem)
+            next(entries, None)
+        return ""
+    except (FileNotFoundError, NotADirectoryError):
+        return "gone"
+    except OSError:
+        return "unreadable"
+
+
+def folder_gone(folder) -> bool:
+    """Whether a recorded folder is certainly gone (folder_state), even when a folder above it is gone too: then
+    a save from the folder's new place may record it again. A folder that can't be opened isn't gone."""
+    return folder_state(folder) == "gone"
+
+
+def project_root(project: str, root: Optional[Path] = None) -> tuple:
+    """(the folder a project's linked files are checked in, problem). The project's recorded folder whenever it has
+    one, whatever folder the caller is in: a session in another folder with the same name, or with
+    MNEMOLITH_PROJECT set, must never compare the links with files that were never there. problem is "" when the
+    folder can be listed, "gone" when it isn't there, "unreadable" when it can't be opened: then nothing may be
+    checked. With no folder recorded: `root`, or repo_root(), as before."""
+    recorded = recorded_folder(project)
+    if not recorded:
+        return root or repo_root(), ""
+    folder = Path(recorded)
+    return folder, folder_state(folder)
+
+
+def couldnt_check_note(root: Optional[Path] = None) -> List[str]:
+    """How the last check_staleness explains what it couldn't check: the project's folder, if it couldn't be found
+    or opened, or the files that couldn't be read. One line each. In plain mode a link to a part reads as plain
+    words (team.plain_link)."""
+    if folder_unchecked:
+        f = folder_unchecked
+        return [hints.project_folder_unchecked(f["project"], f["folder"], shown_folder(Path(f["folder"])),
+                                               f["gone"], len(f["memories"]))]
+    out = []
+    if couldnt_read and hints.plain():
+        from . import team
+        root = root or checked_root[0] or repo_root()
+        named = {link: team.plain_link(link, root) for links in couldnt_read.values() for link in links}
+    else:
+        named = {}
+    for mid, links in couldnt_read.items():
+        one = len(links) == 1
+        out.append(f"[{mid}] couldn't be checked against {', '.join(named.get(link, link) for link in links)}: "
+                   f"{'it' if one else 'they'} couldn't be read (no permission to open {'it' if one else 'them'} or a "
+                   f"folder on the way), so it counts as unchanged until {'it' if one else 'they'} can be read.")
+    return out
+
+
 def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) -> List[str]:
     """Marks active memories stale when a file (or part of a file) they depend on has changed since they were
-    saved. Returns one line per memory that just went stale. Defaults to the current project and repo."""
+    saved. Returns one line per memory that just went stale. Defaults to the current project. The files are always
+    looked at in the project's own folder (project_root): its recorded folder when it has one, whatever `root` or
+    the current folder is; if that folder is gone or can't be opened, nothing is marked (folder_unchecked says
+    so). A file that couldn't be read is never called deleted: its saved hash is kept (couldnt_read)."""
     project = project or project_name()
-    root = root or repo_root()
     newly_stale = []
     not_checked.clear()
     couldnt_tell.clear()
+    couldnt_read.clear()
+    folder_unchecked.clear()
     linked = []  # (id, text, [(link, saved hash)], the files as stored)
     for mid, _status, files, text in run("MEM.LIST", project):
         entries = [f.rsplit("@", 1) for f in files.split(",") if "@" in f]
         if entries:
             linked.append((mid, text, entries, files))
     if not linked:
+        return newly_stale
+    root, problem = project_root(project, root)  # asked after MEM.LIST, so the engine is up
+    checked_root[0] = root
+    if problem:  # the files can't be looked at: no link is compared, every saved hash is kept
+        folder_unchecked.update(project=project, folder=str(root), gone=problem == "gone",
+                                memories=[mid for mid, _, _, _ in linked])
         return newly_stale
     current = content_hashes(sorted({link for _, _, entries, _ in linked for link, _ in entries}), root, changing=True)
     by_bytes = {}  # link -> blob hash, for documents whose saved hash is a byte hash (see _same_bytes)
@@ -1137,10 +1339,13 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
             for link, saved in entries:
                 now = current.get(link)
                 path, name = team.split_link(root, link)
-                if name and now not in (saved, CHANGING, NOT_DOWNLOADED) and team.as_before(path, saved):
+                if name and now not in (saved, CHANGING, NOT_DOWNLOADED, UNREADABLE) and team.as_before(path, saved):
                     if link not in old_parts:
                         old_parts[link] = team._now(root, link, like=saved)
                     now = old_parts[link]
+                if now == UNREADABLE:  # may be there, but couldn't be read: unchanged, saved hash kept, said so
+                    couldnt_read.setdefault(mid, []).append(link)
+                    continue
                 if now == NOT_DOWNLOADED:  # can't be read without downloading it: unchanged, saved hash kept
                     not_checked.setdefault(mid, []).append(link)
                     if cloud_state(root / path) == UNSURE:
@@ -1178,10 +1383,8 @@ def _same_bytes(link: str, saved: str, now: str, root: Path, by_bytes: dict):
     if link not in by_bytes:
         try:
             by_bytes[link] = blob_hash(root / link)
-        except FileChanging:
+        except OSError:  # being written, or couldn't be read again just now: the next check decides
             by_bytes[link] = CHANGING
-        except OSError:
-            by_bytes[link] = "missing"
     return CHANGING if by_bytes[link] == CHANGING else by_bytes[link] == saved
 
 
@@ -1278,16 +1481,29 @@ class LinkGone(ValueError):
     """Raised by confirm when a file (or part of a file) the memory depends on no longer exists."""
 
 
+class FolderGone(LinkGone):
+    """Raised by confirm when the memory's project folder (its recorded folder, project_root) is gone or can't be
+    opened: its files can't be re-linked there, and no other folder is used instead. A LinkGone, so every caller
+    that shows LinkGone's message shows this one."""
+
+
 def confirm(memory_id: str, root: Optional[Path] = None) -> Optional[bool]:
     """Marks a memory still true and re-links it to the current versions of its files, following a file that
     was renamed or moved. Returns whether it has linked files, or None if there's no such memory. Raises
     LinkGone, changing nothing, if a linked file or part is gone and wasn't found elsewhere, and FileBusy if one is
-    being written right now."""
+    being written right now. The files are looked at in the memory's project folder (project_root), as
+    check_staleness does, whatever `root` or the current folder is; if that folder is gone or can't be opened,
+    FolderGone, changing nothing."""
     r = run("MEM.GET", memory_id)
     if r is None:
         return None
-    root = root or repo_root()
-    entries = [_split(f) for f in dict(zip(r[0::2], r[1::2]))["files"].split(",") if f]
+    d = dict(zip(r[0::2], r[1::2]))
+    entries = [_split(f) for f in d["files"].split(",") if f]
+    project = d.get("project") or project_name()
+    root, problem = project_root(project, root)
+    if problem and entries:
+        raise FolderGone(hints.project_folder_not_confirmed(memory_id, project, str(root), shown_folder(root),
+                                                            problem == "gone"))
     files = []
     from . import team
     with team.search_pass():
@@ -1537,7 +1753,15 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed
     if down:
         return down
-    problem = link_problem(files or [])
+    root = None
+    if files and any(p.strip() for p in files):
+        try:  # hashed in the folder they'll be checked in, never a same-named folder elsewhere
+            root, files = links_root(files)
+        except FileBusy as e:
+            return str(e)
+        except EngineDown as e:
+            return store_down(e)
+    problem = link_problem(files or [], root)
     if problem:
         return f"Not saved: {problem}"
     try:
@@ -1548,7 +1772,7 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
                 return problem
         vector = embed(fact)
         try:
-            linked = link_files(files) if files else ""
+            linked = link_files(files, root) if files else ""
         except FileBusy as e:
             return str(e)
         try:
@@ -1562,7 +1786,7 @@ def remember(fact: str, files: Optional[List[str]] = None, replaces: str = "", n
                         f"stored or retired. Check it with recall and try again.")
             raise
         if linked and git_toplevel() is None:  # a plain folder is recorded once it has a memory with linked files
-            _remember_folder_location(project_name(), repo_root())
+            _remember_folder_location(project_name(), root or repo_root())
         if outcome == "duplicate":
             return f"Already known as {mem_id}; noted that it came up again. Nothing new was stored."
         reply = f"Saved as {mem_id}."
@@ -1791,6 +2015,9 @@ def recall(query: str, limit: int = 5) -> str:
         lines += ["", "These memories were just retired because files they depend on changed. If one is still "
                       "true, call confirm_memory; if it's wrong, save the corrected fact with remember "
                       "(explain_memory <id> shows one whole):"] + brief_stale
+    unchecked = couldnt_check_note()  # the project's folder or some files couldn't be looked at: nothing marked
+    if unchecked:
+        lines += [""] + unchecked
     flip = _engine_flip_notice()
     if flip:
         lines += ["", flip]
@@ -1880,13 +2107,17 @@ def explain_memory(memory_id: str) -> str:
     if r is None:
         return f"No memory with id {memory_id}."
     d = dict(zip(r[0::2], r[1::2]))
+    try:
+        root, problem = project_root(d["project"]) if d["files"] else (None, "")  # where the check reads its files
+    except EngineDown as e:
+        return store_down(e)
     if hints.plain():
-        return _explain_plain(d)
+        return _explain_plain(d, root, problem)
     lines = [f"{d['id']}: \"{d['text']}\"",
              f"status: {d['status']}, project: {d['project']}",
              f"saved by: {d['source']}" + (f" (session {d['session']})" if d["session"] else ""),
              f"linked files: {d['files'] or 'none'}"]
-    lines += _not_downloaded_lines(d["files"])
+    lines += _folder_line(d, root, problem) or _not_downloaded_lines(d["files"], root)
     lines += ["history:"]
     lines += [f"  {when(t)}  {event}" + (f": {details}" if details else "") for t, event, details in d["history"]]
     return "\n".join(lines)
@@ -1919,15 +2150,23 @@ def _plain_details(event: str, details: str, root: Path) -> str:
     return team.plain_reason(details, root)
 
 
-def _explain_plain(d: dict) -> str:
+def _folder_line(d: dict, root: Optional[Path], problem: str) -> List[str]:
+    """For explain_memory: why its files aren't checked, when its project folder is gone or can't be opened."""
+    if not problem:
+        return []
+    return ["files not checked: " + hints.project_folder_unchecked(d["project"], str(root), shown_folder(root),
+                                                                    problem == "gone", 1)]
+
+
+def _explain_plain(d: dict, root: Optional[Path] = None, problem: str = "") -> str:
     """explain_memory in plain words (hints.plain): the same facts, with links as plain words and no hashes or
-    session ids."""
-    root = repo_root()
+    session ids. `root`: the memory's project folder (project_root)."""
+    root = root or repo_root()
     lines = [f"{d['id']}: \"{d['text']}\"",
              f"status: {d['status']}, project: {d['project']}",
              f"saved by: {d['source']}",
              f"linked files: {_plain_links(d['files'], root) or 'none'}"]
-    lines += _not_downloaded_lines(d["files"])
+    lines += _folder_line(d, root, problem) or _not_downloaded_lines(d["files"], root)
     lines += ["history:"]
     lines += [f"  {when(t)}  {event}" + (f": {_plain_details(event, details, root)}" if details else "")
               for t, event, details in d["history"]]
@@ -2038,9 +2277,13 @@ def check_stale() -> str:
         stale = check_staleness()
     except EngineDown as e:
         return store_down(e)
-    note = not_downloaded_note(not_checked, couldnt_tell)
+    if folder_unchecked:  # nothing was looked at, so nothing can be said to be up to date
+        return "\n".join(couldnt_check_note())
+    note = not_downloaded_note(not_checked, couldnt_tell) + couldnt_check_note()
     if not stale:
-        return "\n".join(["All memories linked to files are still up to date."] + note)
+        done = ("All memories linked to files that could be read are still up to date." if couldnt_read else
+                "All memories linked to files are still up to date.")
+        return "\n".join([done] + note)
     if MENDER_ON:
         _refresh_drafts()
         return "\n".join(stale + note) + ("\nMender drafts fixes for these: call list_stale, then propose_fix for any "
@@ -2210,7 +2453,9 @@ def resolve_conflict(new_id: str, old_id: str, replaces_old: bool) -> str:
 def _refresh_drafts() -> None:
     try:
         from . import mender
-        mender.refresh(project_name(), repo_root())
+        project = project_name()
+        root, problem = project_root(project)  # the folder check_staleness looked in, never the session's own
+        mender.refresh(project, None if problem else root)
     except Exception:
         pass  # drafting is a convenience; it never gets in the way of recall
 
@@ -2233,10 +2478,12 @@ def list_stale() -> str:
     try:
         from . import mender
         check_staleness()
-        root = repo_root()
-        reply = mender.describe_stale(project_name(), root)
+        root, problem = project_root(project_name())  # the folder check_staleness looked in
+        reply = mender.describe_stale(project_name(), None if problem else root)
     except EngineDown as e:
         return store_down(e)
+    if folder_unchecked:
+        reply = "\n".join(couldnt_check_note() + [reply])
     if not hints.plain():
         return reply
     from . import team
@@ -2267,7 +2514,15 @@ def propose_fix(memory_id: str, new_text: str = "", reason: str = "", still_true
                 return _team_off()
             return mender.propose_team(project_name(), memory_id.strip(), new_text, reason, still_true, config.SOURCE,
                                        repo_root())
-        return mender.propose(memory_id, new_text, reason, still_true, config.SOURCE, files, repo_root())
+        got = run("MEM.GET", memory_id)
+        if got is None:
+            return f"No memory with id {memory_id}."
+        project = dict(zip(got[0::2], got[1::2])).get("project") or project_name()
+        try:  # checked and hashed in the memory's own project folder (the one check_staleness uses for it)
+            root, rel = links_root(files or [], project)
+        except FileBusy as e:
+            return str(e)
+        return mender.propose(memory_id, new_text, reason, still_true, config.SOURCE, rel if files else files, root)
     except EngineDown as e:
         return store_down(e)
 

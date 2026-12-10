@@ -207,8 +207,22 @@ def repo_locations() -> dict:
 
 
 def repo_for(project: str) -> Optional[Path]:
+    """The project's recorded folder when it can be listed, else None (no record, gone, or can't be opened).
+    server.folder_state never raises: Path.is_dir can (a permission error on a folder above it, Python before
+    3.14), which made a request fail instead of showing the "couldn't open" notice."""
     path = server.db().get(server.REPO_KEY + project)
-    return Path(path) if path and Path(path).is_dir() else None
+    return Path(path) if path and server.folder_state(path) == "" else None
+
+
+def _folder_refusal(project: str) -> Optional[str]:
+    """When the project has a recorded folder that's gone or can't be opened: why nothing can be linked there, and
+    how to point Mnemolith at it (hints.project_folder_not_saved). None when there's no record."""
+    if not server.recorded_folder(project):
+        return None
+    folder, problem = server.project_root(project)
+    if not problem:
+        return None
+    return hints.project_folder_not_saved(project, str(folder), server.shown_folder(folder), problem == "gone")
 
 
 def conflicts(project: str) -> list:
@@ -427,6 +441,10 @@ def api_attention(q, _body) -> dict:
     Checks the project's files first (when its repo location is known), like recall does."""
     project = _need(q, "project")
     repo = repo_for(project)
+    recorded = server.recorded_folder(project)
+    problem = server.project_root(project)[1] if recorded else ""  # its folder is gone, or can't be opened
+    if problem:
+        repo = None  # nothing is checked there (check_staleness wouldn't either)
     just_went_stale = server.check_staleness(project, repo) if repo else []
     stale, texts = [], {}
     for m in all_memories():
@@ -438,6 +456,9 @@ def api_attention(q, _body) -> dict:
                                                 like={f["path"]: f["hash"] for f in summary["files"]})
                     for f in summary["files"]:
                         f["now"] = now.get(f["path"])
+                        if f["now"] == "missing":  # certainly gone (even if saved as missing), or only the
+                            #                        part, or a folder or other thing that isn't a file?
+                            f["file_gone"] = server.certainly_gone(repo / (f.get("file") or f["path"]), repo)
                 stale.append(summary)
     stale.sort(key=lambda m: -m["created_at"])
     on = mender.enabled()
@@ -453,7 +474,8 @@ def api_attention(q, _body) -> dict:
             elif d:
                 m["draft_dismissed"] = "reverted" if d.get("reverted") else True
     return {"stale": stale, "conflicts": conflicts(project), "checked_files": repo is not None,
-            "repo": str(repo) if repo else None, "just_went_stale": len(just_went_stale), "mender": on}
+            "repo": str(repo) if repo else None, "just_went_stale": len(just_went_stale), "mender": on,
+            "folder_missing": {"path": recorded, "gone": problem == "gone"} if problem else None}
 
 
 def _draft_target(body) -> tuple:
@@ -467,6 +489,8 @@ def _draft_target(body) -> tuple:
 
 def api_mender_approve(_q, body) -> dict:
     project, memory_id, repo = _draft_target(body)
+    if repo is None and _folder_refusal(project):  # gone or can't be opened: never "add it", never another folder
+        raise ApiError(409, _folder_refusal(project))
     text = body.get("text")
     if text is not None and not isinstance(text, str):
         raise ApiError(400, "text must be a string.")
@@ -753,7 +777,8 @@ def api_confirm(_q, body) -> dict:
         raise ApiError(404, "No memory with that id.")
     project = _pairs(got)["project"]
     repo = repo_for(project)
-    if repo is None and _files(_pairs(got)["files"]):
+    # a recorded folder that's gone or can't be opened: server.confirm refuses (FolderGone), never another folder
+    if repo is None and _files(_pairs(got)["files"]) and not server.recorded_folder(project):
         raise ApiError(409, "Can't re-link this memory's files from here: the dashboard doesn't know where the "
                             f"{project} folder is yet. Open your AI tool in that folder once, or add it with Add "
                             f"project, then try again.")
@@ -806,6 +831,8 @@ def api_resolve(_q, body) -> dict:
 
 def _repo_or_error(project: str) -> Path:
     repo = repo_for(project)
+    if repo is None and _folder_refusal(project):
+        raise ApiError(409, _folder_refusal(project))
     if repo is None:
         raise ApiError(409, f"The dashboard doesn't know where the {project} folder is yet. "
                             f"Add it with Add project, then try again.")

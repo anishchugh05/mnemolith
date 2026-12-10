@@ -49,6 +49,34 @@ def no_real_claude_code(tmp_path, monkeypatch):
     monkeypatch.setattr(connect, "claude_managed_dir", lambda: base / "managed")
 
 
+class _NoEngine:
+    """server.db() in a test that gives none of its own: no project has a recorded folder (a GET of
+    mnemolith:repo:<project> answers "none"), and anything else fails as a stopped engine does. Since the
+    false-deleted fix a failed folder lookup is an error, never "no folder", so tests that stand in only for
+    server.run need this answer to check files in the folder they pass, as before."""
+
+    def get(self, key):
+        from mnemolith import server
+        if key.startswith(server.REPO_KEY):
+            return None
+        raise _down()
+
+    def __getattr__(self, name):
+        raise _down()
+
+
+def _down():
+    import redis
+    return redis.ConnectionError("no engine in this test")
+
+
+@pytest.fixture(autouse=True)
+def no_engine_by_default(monkeypatch):
+    """server._db is _NoEngine unless a test sets server.db or server._db itself (those win: they run later)."""
+    from mnemolith import server
+    monkeypatch.setattr(server, "_db", _NoEngine())
+
+
 @pytest.fixture(autouse=True)
 def never_the_real_port(monkeypatch):
     """No test uses the real engine's port (7380), here or in a subprocess it starts. engine.check_scratch refuses it
