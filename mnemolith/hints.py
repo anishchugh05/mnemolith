@@ -80,6 +80,19 @@ def project_folder_unchecked(project: str, path: str, shown: str, gone: bool, n:
     """The folder recorded for a project (server.project_root) isn't there, or can't be opened, so its memories'
     linked files weren't checked: nothing was marked out of date. How to point Mnemolith at the folder again: adding
     it from its new place (repos.add, which takes over the name while the old folder is gone)."""
+    if not n:  # no personal memory links a file there; its other files (the team memories') weren't checked
+        if plain():
+            where = "find" if gone else "open"
+            todo = (f"If the folder was moved, point Mnemolith at its new place: open the Mnemolith dashboard, "
+                    f"choose Add project and pick the folder there. Keep its name, {project}, so its memories stay "
+                    f"with it." if gone else f"On a Mac, {app()} may need permission to open it: System Settings → "
+                    f"Privacy & Security → Files and Folders.")
+            return (f"Mnemolith couldn't {where} the folder for {project} ({shown}), so it couldn't check the files "
+                    f"in it, such as the ones the team's memories depend on. Nothing was marked out of date. {todo}")
+        todo = (f"If it moved, run `mnemolith add` in the folder's new place (it keeps the name {project}), or use "
+                f"Add project in `mnemolith ui`." if gone else "Give this tool permission to read the folder.")
+        return (f"Couldn't {'find' if gone else 'open'} {project}'s folder ({path}): its files weren't checked (the "
+                f"team memories' linked files too), and nothing was marked out of date. {todo}")
     one = n == 1
     them = f"{n} memor{'y' if one else 'ies'} linked to files"
     unchecked = f"{them} {'wasn' if one else 'weren'}'t checked and {'it wasn' if one else 'none was'}" + (
@@ -99,6 +112,41 @@ def project_folder_unchecked(project: str, path: str, shown: str, gone: bool, n:
         return (f"Couldn't find {project}'s folder ({path}): {unchecked}. If it moved, run `mnemolith add` in the "
                 f"folder's new place (it keeps the name {project}), or use Add project in `mnemolith ui`.")
     return f"Couldn't open {project}'s folder ({path}): {unchecked}. Give this tool permission to read the folder."
+
+
+def files_unchecked(n: int, reason: str) -> str:
+    """Some linked files couldn't be read (server.couldnt_check), so their memories weren't checked against them:
+    never "everything matches". reason: "permission" (a permission error, such as macOS privacy protection's), "other"
+    (any other read error) or "mixed". What to do, hedged: the permission may be what's missing."""
+    one = n == 1
+    files = f"{n} linked file{'' if one else 's'}"
+    it, its = ("it", "its") if one else ("them", "their")
+    why = {"permission": f"no permission to read {it}",
+           "other": f"{'it' if one else 'they'} couldn't be read",
+           "mixed": "it couldn't be read" if one else "no permission to read some of them"}[reason]
+    they = "it" if one else "they"
+    kept = (f"{they.capitalize()} didn't change any memory: those linked to {it} stay as they were (unless another "
+            f"of their files changed), and may be out of date until {they} can be checked again.")
+    if plain():
+        todo = (f"On a Mac, {app()} may need permission to open the folder {'it is' if one else 'they are'} in: "
+                f"System Settings → Privacy & Security → Files and Folders. Also check that you can open "
+                f"{it} yourself. Then check again." if reason != "other" else
+                f"Check that you can open {it} yourself, then check again.")
+        return f"Couldn't check {files} ({why}). {kept} {todo}"
+    todo = (f"Give this tool (or your terminal app) permission to read {it}: on a Mac, it may need access in "
+            f"System Settings → Privacy & Security → Files and Folders. Or check {its} file permissions."
+            if reason != "other" else f"Check that {it} can be read.")
+    return f"Couldn't check {files} ({why}). {kept} {todo}"
+
+
+def team_files_unchecked() -> str:
+    """The team memories (shared through the repo) couldn't be checked at all (server.add_team_unread): never
+    "everything matches"."""
+    if plain():
+        return ("Couldn't check the memories your team shares on this project against their files. They stay as "
+                "they were, and may be out of date. Check again later.")
+    return ("Couldn't check the team memories (.mnemolith/ in the repo) against their files. They stay as they were, "
+            "and may be out of date. Run check_stale again later.")
 
 
 def project_folder_unknown(project: str) -> str:

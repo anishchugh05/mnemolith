@@ -438,14 +438,21 @@ def api_memories(q, _body) -> dict:
 
 def api_attention(q, _body) -> dict:
     """What needs a decision in this project: memories that went stale, and possible duplicates or contradictions.
-    Checks the project's files first (when its repo location is known), like recall does."""
+    Checks the project's files first (when its repo location is known), like recall does. folder_state: "" when
+    the recorded folder could be listed (or none is recorded), "gone" or "unreadable" (folder_missing says it).
+    couldnt_check: the linked files of current memories that couldn't be read (server.couldnt_check), or None."""
     project = _need(q, "project")
     repo = repo_for(project)
     recorded = server.recorded_folder(project)
     problem = server.project_root(project)[1] if recorded else ""  # its folder is gone, or can't be opened
     if problem:
         repo = None  # nothing is checked there (check_staleness wouldn't either)
-    just_went_stale = server.check_staleness(project, repo) if repo else []
+    snap = {}  # this request's own snapshot: another request in this process may run check_staleness meanwhile
+    just_went_stale = server.check_staleness(project, repo, report=snap) if repo else []
+    if snap.get("folder"):  # the folder went (or turned unreadable) between the two looks: what the check found wins
+        problem = "gone" if snap["folder"]["gone"] else "unreadable"
+        recorded, repo = recorded or snap["folder"]["folder"], None
+    unread = server.couldnt_check(server.add_team_unread(snap)) if repo else None  # files that couldn't be read
     stale, texts = [], {}
     for m in all_memories():
         if m["project"] == project and m["status"] == "stale":
@@ -475,7 +482,8 @@ def api_attention(q, _body) -> dict:
                 m["draft_dismissed"] = "reverted" if d.get("reverted") else True
     return {"stale": stale, "conflicts": conflicts(project), "checked_files": repo is not None,
             "repo": str(repo) if repo else None, "just_went_stale": len(just_went_stale), "mender": on,
-            "folder_missing": {"path": recorded, "gone": problem == "gone"} if problem else None}
+            "folder_missing": {"path": recorded, "gone": problem == "gone"} if problem else None,
+            "folder_state": problem, "couldnt_check": unread}
 
 
 def _draft_target(body) -> tuple:
@@ -588,8 +596,10 @@ def api_team(q, _body) -> dict:
             twin.setdefault(b.name, a.name)
     except Exception:
         twin = {}
+    unread = {}  # name -> its links that couldn't be read: not checked, so never shown as matching
     with team.search_pass():  # one time and size budget for every moved file on the page
-        changes = {m.name: team.changed(m, repo) for m in mems if m.readable and not m.problem}
+        changes = {m.name: team.changed(m, repo, unread.setdefault(m.name, [])) for m in mems
+                   if m.readable and not m.problem}
     for m in mems:
         what = changes.get(m.name, [])
         item = {"id": m.id, "name": m.name, "text": m.one_line, "status": m.status, "author": m.meta.get("author", ""),
@@ -598,7 +608,7 @@ def api_team(q, _body) -> dict:
                 "moved": bool(what) and all(" moved to " in w for w in what),
                 "conflicted": team.conflicted(m), "unreadable": not m.readable, "problem": m.problem,
                 "confirmed": m.meta.get("confirmed", ""), "edited": m.meta.get("edited", ""),
-                "new": m.name in new, "twin": twin.get(m.name, "")}
+                "new": m.name in new, "twin": twin.get(m.name, ""), "unchecked": unread.get(m.name, [])}
         if m.problem:
             item["text"] = "This memory's file can't be read"
         d = team_drafts.get(m.id)

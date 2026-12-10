@@ -204,8 +204,8 @@ def test_a_file_that_cant_be_read_is_not_deleted(e, real, monkeypatch):
         assert server.content_hashes(["notes.txt"], real) == {"notes.txt": server.UNREADABLE}
         assert server.couldnt_read == {"m3": ["notes.txt"]}
         reply = server.check_stale()
-        assert reply.startswith("All memories linked to files that could be read are still up to date.")
-        assert "[m3] couldn't be checked against notes.txt: it couldn't be read" in reply
+        assert reply.startswith("Couldn't check 1 linked file (no permission to read it). It didn't change any memory")
+        assert "[m3] wasn't checked against notes.txt." in reply and "up to date" not in reply
     finally:
         os.chmod(real / "notes.txt", 0o644)
 

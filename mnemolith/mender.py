@@ -1215,6 +1215,10 @@ def undismiss(project: str, memory_id: str) -> dict:
 
 # ---------- what an AI tool sees ----------
 
+NOTHING_STALE = "No stale memories: every memory's linked files still match. Nothing to fix."
+NOTHING_WAITING = "No stale memories are waiting for a fix."  # when not every linked file could be checked
+
+
 def describe_stale(project: str, root: Optional[Path], limit: int = 10) -> str:
     """The stale memories waiting for a decision, with what changed in their files, for list_stale."""
     drafts = refresh(project, root)
@@ -1226,7 +1230,7 @@ def describe_stale(project: str, root: Optional[Path], limit: int = 10) -> str:
             waiting.append(memory)
     team_part = describe_team_stale(project, root, limit)
     if not waiting:
-        return team_part or "No stale memories: every memory's linked files still match. Nothing to fix."
+        return team_part or NOTHING_STALE
     out = []
     for memory in waiting[:limit]:
         mid = memory["id"]

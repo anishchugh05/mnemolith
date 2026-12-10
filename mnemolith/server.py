@@ -902,7 +902,7 @@ def file_hash(path: Path, stop=None, like: Optional[str] = None) -> str:
 
 
 def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool = False,
-                   like: Optional[dict] = None) -> dict:
+                   like: Optional[dict] = None, why: Optional[dict] = None) -> dict:
     """link -> hash of what it points at now, "missing" or UNREADABLE. A whole file gets file_hash (its git blob
     hash, or a document's content hash); a part of a file ("a.py#product", see team.split_link) gets the same hash
     of that part that team memories use (12 hex, or for a Word section, Excel sheet or PDF page "c1-" + 12 hex).
@@ -912,7 +912,8 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
     can't be read (a permission error, a folder that can't be listed) is UNREADABLE. A file that kept changing
     while it was read (FileChanging) is UNREADABLE too, unless the caller asks for `changing`: then it's CHANGING.
     Only callers that handle it ask (check_staleness, link_files, confirm, Mender's rules). A cloud file that isn't
-    on this computer is NOT_DOWNLOADED, and is never read (Windows only, see CLOUD_FILES)."""
+    on this computer is NOT_DOWNLOADED, and is never read (Windows only, see CLOUD_FILES).
+    `why`, when given, gets link -> PERMISSION or OTHER_ERROR (read_problem) for each UNREADABLE link."""
     from . import team  # team imports this module
     root = root or repo_root()
     result = {}
@@ -941,7 +942,33 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
                 result[p] = absent(root / path, root)
             else:
                 result[p] = UNREADABLE  # a permission error, or any other: whether it's there is unknown
+                if why is not None:
+                    why[p] = PERMISSION if isinstance(e, PermissionError) else OTHER_ERROR
+        if why is not None and result[p] == UNREADABLE and p not in why:
+            why[p] = read_problem(root / path)
     return result
+
+
+PERMISSION, OTHER_ERROR = "permission", "other"  # why a linked file couldn't be read (read_problem)
+
+
+def read_problem(target: Path) -> str:
+    """Why a linked file or folder that couldn't be read (UNREADABLE) couldn't be, asked again: PERMISSION for a
+    permission error (EACCES, or EPERM from macOS's privacy protection) on it or a folder on its way, OTHER_ERROR for
+    any other error, or when it could be read this time (then what went wrong isn't known)."""
+    try:
+        target.stat()
+        if target.is_dir():
+            with os.scandir(target) as entries:
+                next(entries, None)
+        else:
+            with open(target, "rb") as f:
+                f.read(1)
+    except PermissionError:
+        return PERMISSION
+    except OSError:
+        return OTHER_ERROR
+    return OTHER_ERROR
 
 
 def _pdf_pages(paths: List[str], root: Path, like: dict) -> dict:
@@ -1233,6 +1260,7 @@ def not_downloaded_note(links_by_memory: dict, unsure=frozenset(), root: Optiona
 
 checked_root = [None]  # the folder the last check_staleness looked in
 couldnt_read = {}  # memory id -> its links to files that couldn't be read (UNREADABLE), from the last check_staleness
+couldnt_read_why = {}  # link -> PERMISSION or OTHER_ERROR, for each link in couldnt_read (read_problem)
 folder_unchecked = {}  # the last check_staleness, when the project's recorded folder is gone or can't be opened:
                        # {"project", "folder", "gone": True if it isn't there, "memories": the ids not checked}
 
@@ -1279,30 +1307,113 @@ def project_root(project: str, root: Optional[Path] = None) -> tuple:
     return folder, folder_state(folder)
 
 
-def couldnt_check_note(root: Optional[Path] = None) -> List[str]:
-    """How the last check_staleness explains what it couldn't check: the project's folder, if it couldn't be found
-    or opened, or the files that couldn't be read. One line each. In plain mode a link to a part reads as plain
+def _last_check() -> dict:
+    """The last check_staleness's snapshot (see check_staleness's `report`), from the module's copies: for callers
+    that didn't ask for their own. A request that runs alongside others should use its own report instead."""
+    return {"root": checked_root[0], "read": dict(couldnt_read), "why": dict(couldnt_read_why),
+            "folder": dict(folder_unchecked), "team": {}}
+
+
+def add_team_unread(snap: dict) -> dict:
+    """Adds to a check_staleness snapshot the team memories (team.py) whose linked files couldn't be read:
+    snap["team"] = {team id: [links]}, their reasons in snap["why"]. They're never "unchanged" either. Nothing when
+    the project's folder couldn't be looked at, or this person doesn't use the repo's team memory."""
+    from . import team
+    root = snap.get("root")
+    if root is None or snap.get("folder"):
+        return snap
+    try:
+        if not team.joined(root):
+            return snap
+        with team.search_pass():
+            for mem in team.current(root):
+                links = []
+                team.changed(mem, root, unread=links)
+                if links:
+                    snap.setdefault("team", {})[mem.id] = links
+                    for link in links:
+                        snap.setdefault("why", {}).setdefault(link, read_problem(root / team.split_link(root, link)[0]))
+    except Exception as e:  # the team memories couldn't be looked at: said so (couldnt_check), never "all matches"
+        snap["team_failed"] = True
+        import sys
+        import traceback
+        print(f"Mnemolith couldn't check the team memories' linked files: {type(e).__name__}: {e}", file=sys.stderr,
+              flush=True)  # stderr: stdout carries the MCP protocol
+        traceback.print_exc(file=sys.stderr)
+    return snap
+
+
+def couldnt_check(snap: Optional[dict] = None) -> Optional[dict]:
+    """What a check_staleness couldn't read (its snapshot `snap`, or the last one), when its folder could be listed:
+    None when every linked file was read; else {"files": how many files (a file linked by two parts counts once),
+    "links", "reason": PERMISSION or OTHER_ERROR when all share it, else "mixed", "memories": their ids, team
+    memories' too (add_team_unread), "team_failed": True when the team memories couldn't be checked at all}. The
+    links that couldn't be read changed nothing: their memories stay as they were unless another file changed."""
+    snap = snap if snap is not None else _last_check()
+    by_memory = {**snap.get("read", {}), **snap.get("team", {})}
+    failed = bool(snap.get("team_failed"))
+    if not by_memory:
+        return {"files": 0, "links": [], "reason": OTHER_ERROR, "memories": [], "team_failed": True} if failed else None
+    from . import team
+    root = snap.get("root") or repo_root()
+    links = sorted({link for links in by_memory.values() for link in links})
+    reasons = {snap.get("why", {}).get(link, OTHER_ERROR) for link in links}
+    return {"files": len({team.split_link(root, link)[0] for link in links}), "links": links,
+            "reason": reasons.pop() if len(reasons) == 1 else "mixed", "memories": list(by_memory),
+            "team_failed": failed}
+
+
+def couldnt_check_note(root: Optional[Path] = None, snap: Optional[dict] = None) -> List[str]:
+    """How a check_staleness (its snapshot `snap`, or the last one) explains what it couldn't check: the project's
+    folder, if it couldn't be found or opened; or how many files couldn't be read and why, what to do
+    (hints.files_unchecked), and one line per memory naming them. In plain mode a link to a part reads as plain
     words (team.plain_link)."""
-    if folder_unchecked:
-        f = folder_unchecked
+    snap = snap if snap is not None else _last_check()
+    if snap.get("folder"):
+        f = snap["folder"]
         return [hints.project_folder_unchecked(f["project"], f["folder"], shown_folder(Path(f["folder"])),
                                                f["gone"], len(f["memories"]))]
-    out = []
-    if couldnt_read and hints.plain():
+    what = couldnt_check(snap)
+    if not what:
+        return []
+    if hints.plain():
         from . import team
-        root = root or checked_root[0] or repo_root()
-        named = {link: team.plain_link(link, root) for links in couldnt_read.values() for link in links}
+        root = root or snap.get("root") or repo_root()
+        named = {link: team.plain_link(link, root) for link in what["links"]}
     else:
         named = {}
-    for mid, links in couldnt_read.items():
-        one = len(links) == 1
-        out.append(f"[{mid}] couldn't be checked against {', '.join(named.get(link, link) for link in links)}: "
-                   f"{'it' if one else 'they'} couldn't be read (no permission to open {'it' if one else 'them'} or a "
-                   f"folder on the way), so it counts as unchanged until {'it' if one else 'they'} can be read.")
+    out = [hints.files_unchecked(what["files"], what["reason"])] if what["files"] else []
+    if what.get("team_failed"):
+        out.append(hints.team_files_unchecked())
+    for mid, links in {**snap.get("read", {}), **snap.get("team", {})}.items():
+        out.append(f"[{mid}] wasn't checked against {', '.join(named.get(link, link) for link in links)}.")
     return out
 
 
-def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) -> List[str]:
+def check_staleness(project: Optional[str] = None, root: Optional[Path] = None,
+                    report: Optional[dict] = None) -> List[str]:
+    """check_staleness_now, and what it couldn't check, kept as one snapshot: in `report` when given ({"root": the
+    folder it looked in, "read": memory id -> links it couldn't read, "why": link -> PERMISSION or OTHER_ERROR,
+    "folder": folder_unchecked's entry, "team": {}}), and in the module's couldnt_read, couldnt_read_why,
+    folder_unchecked and checked_root. The dashboard runs in a thread of the same process, so a caller that reads
+    the result after other work uses its own report, never the module's copies, which another request may change."""
+    snap = {"root": None, "read": {}, "why": {}, "folder": {}, "team": {}}
+    try:
+        return _check_staleness(project, root, snap)
+    finally:
+        couldnt_read.clear()
+        couldnt_read.update(snap["read"])
+        couldnt_read_why.clear()
+        couldnt_read_why.update(snap["why"])
+        folder_unchecked.clear()
+        folder_unchecked.update(snap["folder"])
+        if snap["root"] is not None:
+            checked_root[0] = snap["root"]
+        if report is not None:
+            report.update(snap)
+
+
+def _check_staleness(project: Optional[str], root: Optional[Path], snap: dict) -> List[str]:
     """Marks active memories stale when a file (or part of a file) they depend on has changed since they were
     saved. Returns one line per memory that just went stale. Defaults to the current project. The files are always
     looked at in the project's own folder (project_root): its recorded folder when it has one, whatever `root` or
@@ -1312,22 +1423,27 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
     newly_stale = []
     not_checked.clear()
     couldnt_tell.clear()
-    couldnt_read.clear()
-    folder_unchecked.clear()
     linked = []  # (id, text, [(link, saved hash)], the files as stored)
     for mid, _status, files, text in run("MEM.LIST", project):
         entries = [f.rsplit("@", 1) for f in files.split(",") if "@" in f]
         if entries:
             linked.append((mid, text, entries, files))
-    if not linked:
+    if not linked:  # no personal links; the folder is still resolved, for the team memories (add_team_unread)
+        folder, problem = project_root(project, root)
+        if problem:  # nothing in it can be checked, the team memories' files included: said so, never "all clear"
+            snap["folder"].update(project=project, folder=str(folder), gone=problem == "gone", memories=[])
+        else:
+            snap["root"] = folder
         return newly_stale
     root, problem = project_root(project, root)  # asked after MEM.LIST, so the engine is up
-    checked_root[0] = root
+    snap["root"] = root
     if problem:  # the files can't be looked at: no link is compared, every saved hash is kept
-        folder_unchecked.update(project=project, folder=str(root), gone=problem == "gone",
+        snap["folder"].update(project=project, folder=str(root), gone=problem == "gone",
                                 memories=[mid for mid, _, _, _ in linked])
         return newly_stale
-    current = content_hashes(sorted({link for _, _, entries, _ in linked for link, _ in entries}), root, changing=True)
+    why = {}
+    current = content_hashes(sorted({link for _, _, entries, _ in linked for link, _ in entries}), root, changing=True,
+                             why=why)
     by_bytes = {}  # link -> blob hash, for documents whose saved hash is a byte hash (see _same_bytes)
     old_parts = {}  # link -> its hash read the old way, for a document part saved before those were linked
     from . import team
@@ -1344,7 +1460,8 @@ def check_staleness(project: Optional[str] = None, root: Optional[Path] = None) 
                         old_parts[link] = team._now(root, link, like=saved)
                     now = old_parts[link]
                 if now == UNREADABLE:  # may be there, but couldn't be read: unchanged, saved hash kept, said so
-                    couldnt_read.setdefault(mid, []).append(link)
+                    snap["read"].setdefault(mid, []).append(link)
+                    snap["why"][link] = why.get(link) or read_problem(root / path)
                     continue
                 if now == NOT_DOWNLOADED:  # can't be read without downloading it: unchanged, saved hash kept
                     not_checked.setdefault(mid, []).append(link)
@@ -1972,7 +2089,8 @@ def recall(query: str, limit: int = 5) -> str:
     if first:
         return first
     try:
-        stale = check_staleness()  # so we never hand back a memory whose files changed underneath it
+        snap = {}  # this call's own snapshot of what couldn't be checked
+        stale = check_staleness(report=snap)  # so we never hand back a memory whose files changed underneath it
         vector = embed(query)
         hits = run("MEM.SEARCH", project_name(), max(1, min(limit, 20)), "VECTOR", *vector)
     except EngineDown as e:
@@ -2015,7 +2133,7 @@ def recall(query: str, limit: int = 5) -> str:
         lines += ["", "These memories were just retired because files they depend on changed. If one is still "
                       "true, call confirm_memory; if it's wrong, save the corrected fact with remember "
                       "(explain_memory <id> shows one whole):"] + brief_stale
-    unchecked = couldnt_check_note()  # the project's folder or some files couldn't be looked at: nothing marked
+    unchecked = couldnt_check_note(snap=add_team_unread(snap))  # the folder, or some files (team ones too), couldn't
     if unchecked:
         lines += [""] + unchecked
     flip = _engine_flip_notice()
@@ -2273,17 +2391,19 @@ def check_stale() -> str:
     first = _folder_problem() or _starting()
     if first:
         return first
+    snap = {}  # this call's own snapshot of what couldn't be checked (check_staleness)
     try:
-        stale = check_staleness()
+        stale = check_staleness(report=snap)
     except EngineDown as e:
         return store_down(e)
-    if folder_unchecked:  # nothing was looked at, so nothing can be said to be up to date
-        return "\n".join(couldnt_check_note())
-    note = not_downloaded_note(not_checked, couldnt_tell) + couldnt_check_note()
+    unchecked = couldnt_check_note(snap=add_team_unread(snap))
+    if snap.get("folder"):  # nothing was looked at, so nothing can be said to be up to date
+        return "\n".join(unchecked)
+    note = not_downloaded_note(not_checked, couldnt_tell) + unchecked
     if not stale:
-        done = ("All memories linked to files that could be read are still up to date." if couldnt_read else
-                "All memories linked to files are still up to date.")
-        return "\n".join([done] + note)
+        if unchecked:  # never "up to date": some files weren't looked at (the notice says so first)
+            return "\n".join(unchecked + not_downloaded_note(not_checked, couldnt_tell))
+        return "\n".join(["All memories linked to files are still up to date."] + note)
     if MENDER_ON:
         _refresh_drafts()
         return "\n".join(stale + note) + ("\nMender drafts fixes for these: call list_stale, then propose_fix for any "
@@ -2477,13 +2597,19 @@ def list_stale() -> str:
         return first
     try:
         from . import mender
-        check_staleness()
+        snap = {}  # this call's own snapshot of what couldn't be checked (check_staleness)
+        check_staleness(report=snap)
         root, problem = project_root(project_name())  # the folder check_staleness looked in
         reply = mender.describe_stale(project_name(), None if problem else root)
     except EngineDown as e:
         return store_down(e)
-    if folder_unchecked:
-        reply = "\n".join(couldnt_check_note() + [reply])
+    unchecked = couldnt_check_note(snap=add_team_unread(snap))  # the folder, or some files, couldn't be looked at
+    if unchecked and reply == mender.NOTHING_STALE:  # not "every memory's linked files still match"
+        reply = "\n".join(unchecked + [mender.NOTHING_WAITING])
+    elif snap.get("folder"):
+        reply = "\n".join(unchecked + [reply])
+    elif unchecked:
+        reply = "\n".join([reply, ""] + unchecked)
     if not hints.plain():
         return reply
     from . import team

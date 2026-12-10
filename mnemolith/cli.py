@@ -173,7 +173,7 @@ def cmd_mender(args) -> int:
 def cmd_mend(args) -> int:
     """Drafts fixes for this project's stale memories now and lists them."""
     from . import mender
-    from .server import (EngineDown, check_staleness, couldnt_check_note, folder_unchecked, git_toplevel,
+    from .server import (EngineDown, add_team_unread, check_staleness, couldnt_check_note, git_toplevel,
                          project_name, project_root, run, store_down)
     if not config.mender_enabled():
         print("Mender is off. Turn it on with `mnemolith mender on`.")
@@ -182,19 +182,21 @@ def cmd_mend(args) -> int:
         print("This folder isn't in a git repo, so Mender's rules can't draft fixes here: they compare the saved "
               "version of each file from git history. Your AI tool can still draft them (propose_fix).\n")
     try:
-        check_staleness()
+        snap = {}
+        check_staleness(report=snap)
         project = project_name()
         root, problem = project_root(project)  # the project's own folder, as check_staleness used
-        if folder_unchecked:
-            print("\n".join(couldnt_check_note()) + "\n")
+        unchecked = couldnt_check_note(snap=add_team_unread(snap))
+        if unchecked:
+            print("\n".join(unchecked) + "\n")
         drafts = mender.refresh(project, None if problem else root)
         stale = [r for r in run("MEM.LIST", project, "STATUS", "stale")
                  if mender.needs_decision({"id": r[0], "status": r[1]})]
     except EngineDown as e:
         print(store_down(e))
         return 1
-    if not stale:
-        print(f"No stale memories in {project}. Nothing to fix.")
+    if not stale:  # "Nothing to fix" only when every linked file was checked
+        print(mender.NOTHING_WAITING if unchecked else f"No stale memories in {project}. Nothing to fix.")
         return 0
     ready = 0
     for mid, _status, _files, text in stale:

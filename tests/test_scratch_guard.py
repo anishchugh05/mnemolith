@@ -409,3 +409,13 @@ def test_scratch_home_audit_fails_for_a_home_path_left_pointing_at_the_real_home
     monkeypatch.setattr(team, "NEW_HOME_PATH", real_home / ".mnemolith" / "something-new.json", raising=False)
     with pytest.raises(AssertionError, match="still in a real home.*NEW_HOME_PATH"):
         scratch_audit()
+
+
+def test_session_port_is_free_and_never_the_real_one(session_port, monkeypatch, tmp_path):
+    """conftest gives every test one port for the whole pytest run, picked free, so two runs at once never share an
+    engine (a fixed 17380 did, and hung); it is never 7380, and the guard lets it through."""
+    assert session_port != engine.DEFAULT_PORT
+    assert config.PORT == session_port
+    assert os.environ["MNEMOLITH_PORT"] == str(session_port)
+    point_at(monkeypatch, tmp_path / "home")
+    engine.check_scratch()  # a scratch run on this port and a tmp home is let through
