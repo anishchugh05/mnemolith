@@ -10,7 +10,7 @@
     <meta content="width=device-width,initial-scale=1,viewport-fit=cover" name="viewport" />
     <meta content="light dark" name="color-scheme" />
     <meta
-      content="Try Mnemolith 0.5.0b2, a beta: a memory for Claude Desktop that notices when your files change. Download, install steps, limits, and how to leave."
+      content="Try Mnemolith 0.5.0b3, a beta: a memory for Claude Desktop that notices when your files change. Download, install steps, limits, and how to leave."
       name="description"
     />
     <title>Beta: Mnemolith for Claude Desktop — Mnemolith</title>
@@ -32,7 +32,7 @@
     <meta property="og:title" content="Beta: Mnemolith for Claude Desktop — Mnemolith" />
     <meta
       property="og:description"
-      content="Try Mnemolith 0.5.0b2, a beta: a memory for Claude Desktop that notices when your files change. Download, install steps, limits, and how to leave."
+      content="Try Mnemolith 0.5.0b3, a beta: a memory for Claude Desktop that notices when your files change. Download, install steps, limits, and how to leave."
     />
     <meta property="og:type" content="website" />
     <meta
@@ -53,7 +53,7 @@
     <meta name="twitter:title" content="Beta: Mnemolith for Claude Desktop — Mnemolith" />
     <meta
       name="twitter:description"
-      content="Try Mnemolith 0.5.0b2, a beta: a memory for Claude Desktop that notices when your files change. Download, install steps, limits, and how to leave."
+      content="Try Mnemolith 0.5.0b3, a beta: a memory for Claude Desktop that notices when your files change. Download, install steps, limits, and how to leave."
     />
     <meta
       name="twitter:image"
@@ -158,7 +158,7 @@
           <div class="install-intro">
             <h1 id="beta-title">Try the Mnemolith beta for Claude Desktop.</h1>
             <p>Give Claude a memory for your work, and know when it goes out of date.</p>
-            <div class="install-version">Beta: 0.5.0b2, a pre-release</div>
+            <div class="install-version">Beta: 0.5.0b3, a pre-release</div>
             <p class="setup-note">
               This is a beta, for trying 0.5 before it is final. The stable version is 0.4.5, and it is what
               <a href="install.html">the install page</a> gives you. Things can change before 0.5.0.
@@ -188,7 +188,7 @@
                 beta. Developers can use the command line instead (see below).
               </p>
               <h2 class="install-step-title">What you need</h2>
-                <p>A Mac with Apple silicon, on macOS 14 or newer. Or 64-bit Windows, which is a beta that is still being tested.</p>
+                <p>A Mac with Apple silicon, on macOS 14 or newer. Or 64-bit Windows: the extension&#8217;s install, recall, section links, dashboard and staleness were tested by hand on Windows 11 with the previous beta (0.5.0b2).</p>
                 <p>Claude Desktop, signed in to your Claude account.</p>
                 <p>An internet connection the first time it starts.</p>
               <p>
@@ -196,14 +196,14 @@
               </p>
             </div>
             <div class="hero-actions" style="margin: 28px 0 24px; flex-wrap: wrap">
-              <a class="button" href="https://github.com/anishchugh05/mnemolith/releases/download/v0.5.0b2/mnemolith-0.5.0b2.mcpb" download>Download the extension (0.5.0b2)<svg aria-hidden="true" fill="none" height="14" viewBox="0 0 13 14" width="13"><path d="M6.5 1v11m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.5"></path></svg></a>
-              <a class="text-link" href="https://github.com/anishchugh05/mnemolith/releases/tag/v0.5.0b2">Release page on GitHub</a>
+              <a class="button" href="https://github.com/anishchugh05/mnemolith/releases/download/v0.5.0b3/mnemolith-0.5.0b3.mcpb" download>Download the extension (0.5.0b3)<svg aria-hidden="true" fill="none" height="14" viewBox="0 0 13 14" width="13"><path d="M6.5 1v11m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.5"></path></svg></a>
+              <a class="text-link" href="https://github.com/anishchugh05/mnemolith/releases/tag/v0.5.0b3">Release page on GitHub</a>
             </div>
             <div class="install-step">
               <span aria-hidden="true" class="step-number">1</span>
               <div>
                 <h2 class="install-step-title">Download</h2>
-                <p>Download <code>mnemolith-0.5.0b2.mcpb</code> with the button above.</p>
+                <p>Download <code>mnemolith-0.5.0b3.mcpb</code> with the button above.</p>
               </div>
             </div>
             <div class="install-step">
@@ -211,9 +211,14 @@
               <div>
                 <h2 class="install-step-title">Install it in Claude Desktop</h2>
                 <p>
-                  Make sure you are signed in to Claude Desktop, then double-click the downloaded file. Or in Claude
-                  Desktop go to Settings &rsaquo; Extensions &rsaquo; Advanced settings &rsaquo; Install Extension&hellip;
-                  (the menu may be named differently in newer versions).
+                  <strong>On a Mac:</strong> make sure you are signed in to Claude Desktop, then double-click the
+                  downloaded file. Or in Claude Desktop go to Settings &rsaquo; Extensions &rsaquo; Advanced settings
+                  &rsaquo; Install Extension&hellip; (the menu may be named differently in newer versions).
+                </p>
+                <p>
+                  <strong>On Windows:</strong> double-clicking a <code>.mcpb</code> file doesn&#8217;t open Claude.
+                  Make sure you are signed in to Claude Desktop, then go to Settings &rsaquo; Desktop app &rsaquo;
+                  Extensions &rsaquo; Advanced settings &rsaquo; Install Extension&hellip; and pick the downloaded file.
                 </p>
               </div>
             </div>
@@ -263,15 +268,15 @@
               <div class="prereq-row">
                 <strong>uv</strong>
                 <div class="code-block">
-                  <pre>uv tool install mnemolith==0.5.0b2</pre>
-                  <button aria-label="Copy the uv beta install command" class="copy-button" data-copy="uv tool install mnemolith==0.5.0b2">Copy</button>
+                  <pre>uv tool install mnemolith==0.5.0b3</pre>
+                  <button aria-label="Copy the uv beta install command" class="copy-button" data-copy="uv tool install mnemolith==0.5.0b3">Copy</button>
                 </div>
               </div>
               <div class="prereq-row">
                 <strong>pip</strong>
                 <div class="code-block">
-                  <pre>pip install mnemolith==0.5.0b2</pre>
-                  <button aria-label="Copy the pip beta install command" class="copy-button" data-copy="pip install mnemolith==0.5.0b2">Copy</button>
+                  <pre>pip install mnemolith==0.5.0b3</pre>
+                  <button aria-label="Copy the pip beta install command" class="copy-button" data-copy="pip install mnemolith==0.5.0b3">Copy</button>
                 </div>
               </div>
               <div class="prereq-row">
@@ -293,12 +298,25 @@
                 <p>
                   <strong>The Claude Code plugin stays on 0.4.5.</strong> Don&#8217;t use it alongside the beta, or
                   remove it: 0.4.5 and 0.5 take the shared background part of Mnemolith back from each other, so it restarts back and
-                  forth. To remove the plugin, in Claude Code run <code>/plugin</code>, open <strong>Installed</strong>,
-                  choose Mnemolith and <strong>Uninstall</strong>; then install the beta command line (see <a href="#developers">For developers: the command-line install</a>) and run <code>mnemolith connect claude-code</code> from it.
+                  forth. To remove the plugin, remove Mnemolith from Claude Code&#8217;s <code>/plugin</code> menu; then install the beta command line (see <a href="#developers">For developers: the command-line install</a>) and run <code>mnemolith connect claude-code</code> from it.
                 </p>
                 <p><strong>Platforms.</strong> The extension is for Apple silicon Macs (macOS 14 or newer) and 64-bit Windows. Intel Macs and Linux are not covered.</p>
+                <p>
+                  <strong>If you move a project&#8217;s folder, add it again.</strong> Mnemolith keeps checking the
+                  folder where it first saw the project, so after a move it says it can&#8217;t find the folder. In
+                  the dashboard, choose Add project and pick the folder in its new place (keep the folder&#8217;s
+                  name, so its memories stay with it).
+                </p>
                 <p><strong>The first download is big</strong> (about 250 MB on a Mac; Windows not measured).</p>
-                <p><strong>Windows has not been tried on a real PC yet.</strong> It is being tested, so expect rough edges.</p>
+                <p>
+                  <strong>Windows is only partly tested.</strong> Installing the extension, recall, section links, the
+                  dashboard and staleness were tested by hand on Windows 11 with the previous beta (0.5.0b2). Not yet
+                  tried on Windows: this beta&#8217;s fix to the folder picker (Add project &rsaquo; Choose a
+                  folder&hellip; in the dashboard), which is built to open in front of the browser; if it still stays
+                  behind, look for it on the taskbar, or cancel it and paste the folder&#8217;s location. Also not yet
+                  tried there: Mnemolith&#8217;s check of whether Claude Code is connected, and whether it
+                  notices that the extension is installed.
+                </p>
                 <p>
                   <strong>Word, Excel and PDF have limits.</strong> A scanned PDF page with no text can&#8217;t be
                   linked. PDF page numbers are positions, so adding a page before page 3 makes
