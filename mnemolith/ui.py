@@ -8,6 +8,7 @@ changing your memories through it.
 """
 import json
 import os
+import platform
 import secrets
 import socket
 import subprocess
@@ -299,7 +300,8 @@ def api_projects(_q, _body) -> dict:
     for name, p in projects.items():
         p["fixes"] = mender.waiting(name) if on and p["counts"]["stale"] else 0
     order = sorted(projects.values(), key=lambda p: (-p["counts"]["stale"], p["name"].lower()))
-    return {"projects": order, "version": __version__, "mender": on}
+    # the folder picker opens on this computer: the page says where to look for it (the taskbar on Windows)
+    return {"projects": order, "version": __version__, "mender": on, "platform": platform.system()}
 
 
 # "owner/name" of a project folder's GitHub remote, or None (a plain folder, or a git repo without one). Reading it

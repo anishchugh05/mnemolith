@@ -286,6 +286,7 @@ ol.timeline .details { font-size: var(--t-sm); color: var(--ink-2); margin: 1px 
 .folder-row .remote-link { display: block; font-size: var(--t-xs); }
 .added-word { font-size: var(--t-xs); font-weight: 600; color: var(--fresh); display: inline-flex; gap: 6px; align-items: center; }
 .path-form { display: flex; gap: var(--s2); flex-wrap: wrap; margin-top: 6px; }
+.pick-status { margin: var(--s3) 0 0; font-size: var(--t-sm); color: var(--ink-2); }
 .path-label { display: block; margin-top: var(--s5); font-size: var(--t-sm); font-weight: 500; }
 .path-form input { flex: 1 1 280px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); height: 34px; padding: 0 12px; font-family: var(--mono); font-size: var(--t-xs); }
 .path-form input:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 20%, transparent); }
@@ -776,6 +777,7 @@ async function loadProjects() {
   const data = await api("/api/projects");
   state.projects = data.projects;
   state.version = data.version;
+  state.platform = data.platform;
   if (!state.project || !state.projects.some((p) => p.name === state.project)) {
     let saved = null;
     try { saved = sessionStorage.getItem("mnemolith-project"); } catch (e) {}
@@ -904,17 +906,33 @@ async function addRepo(path, button) {
   }
 }
 
-async function chooseFolder(button) {
+// The folder window opens on this computer, and can open behind the browser. While it's open, `line` says where to
+// look. Closed without a folder, or unable to open, the line says so and the cursor goes to `input` for a typed path.
+const pickerOpenText = (platform) => "A folder window opened. If you don’t see it, " +
+  (platform === "Windows" ? "check your taskbar." : platform === "Darwin" ? "look for a new window, or press Command-Tab."
+    : "look for a new window.");
+const PICKER_CANCELLED = "No folder was chosen. You can type or paste the folder’s location instead.";
+
+async function pickFolder(button, line, input) {
   button.disabled = true;
+  put(line, pickerOpenText(state.platform));
+  let path = null;
   try {
-    const { path } = await api("/api/pick-folder", {});
-    if (path) await addRepo(path);
+    path = (await api("/api/pick-folder", {})).path;
+    put(line, path ? null : PICKER_CANCELLED);
   } catch (e) {
-    notify(e.message);
-    document.getElementById("path-input")?.focus();
+    put(line, e.message);
   } finally {
     button.disabled = false;
   }
+  if (!path) input?.focus();
+  return path || null;
+}
+
+async function chooseFolder(button) {
+  const path = await pickFolder(button, document.getElementById("pick-status"), document.getElementById("path-input"));
+  if (path) await addRepo(path, button);
+  button.disabled = false;
 }
 
 // Removing a project is reversible (its memories are retired, not deleted, and the project can come back), so it
@@ -953,6 +971,7 @@ function renderAdd() {
       h("p", { class: "lede", style: "margin-top:6px" },
         "Choose the folder you work in. Mnemolith keeps your AI tools’ memories for it and checks them against the files inside. Only the folder’s location is saved; nothing leaves this computer.")),
     h("div", { class: "actions" }, pick),
+    h("p", { id: "pick-status", class: "pick-status", role: "status", "aria-live": "polite" }),
     h("label", { class: "path-label", for: "path-input" }, "Or paste the folder’s location"),
     h("div", { class: "path-form" }, pathInput, addPath),
     h("section", { id: "suggestions", "aria-labelledby": "suggestions-h" }));
@@ -1279,16 +1298,15 @@ function desktopFolderForm(tool) {
     if (!input.value.trim()) { notify("Choose the folder Claude Desktop’s memories belong to first."); input.focus(); return; }
     toolAction(tool, "connect", go, { folder: input.value.trim() }); } }, "Connect");
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
+  const line = h("p", { class: "pick-status", role: "status", "aria-live": "polite" });
   const pick = h("button", { class: "btn with-icon", type: "button", onclick: async () => {
-    pick.disabled = true;
-    try { const { path } = await api("/api/pick-folder", {}); if (path) { input.value = path; state.desktopFolder = path; } }
-    catch (e) { notify(e.message); input.focus(); }
-    finally { pick.disabled = false; } } }, icon("folder", 14), "Choose a folder…");
+    const path = await pickFolder(pick, line, input);
+    if (path) { input.value = path; state.desktopFolder = path; } } }, icon("folder", 14), "Choose a folder…");
   const cancel = h("button", { class: "btn", type: "button", onclick: () => { state.desktopFolder = null; renderTools(); } }, "Cancel");
   return h("div", { class: "desktop-folder" },
     h("label", { class: "path-label", for: "desktop-folder" }, "Which folder should Claude Desktop’s memories belong to?"),
     h("p", {}, "Usually the folder you work in. Memories can be linked to the files in it."),
-    h("div", { class: "path-form" }, input, pick, go, cancel));
+    h("div", { class: "path-form" }, input, pick, go, cancel), line);
 }
 
 // Claude Desktop with the Mnemolith extension installed: it's connected through that, so there's no Connect here
