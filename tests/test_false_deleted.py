@@ -603,18 +603,53 @@ def git_init(folder):
     subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
 
 
-def test_a_second_git_repo_with_the_same_name_marks_nothing_and_keeps_the_record(tmp_path, e, real, monkeypatch):
+def hashes_of(files):
+    return dict(x.split("@") for x in files.split(","))
+
+
+@pytest.mark.parametrize("simulate", [False, True], ids=["as-is", "crlf-upgrade-simulated"])
+def test_a_second_git_repo_with_the_same_name_marks_nothing_and_keeps_the_record(tmp_path, e, real, monkeypatch,
+                                                                                simulate):
+    if simulate:  # Windows: CRLF files, memories saved with the raw-bytes hash before the folder became a git repo
+        monkeypatch.setattr(server, "AS_GIT_STORES", False)
+        (real / "notes.txt").write_bytes(b"Deploys go out on Fridays.\r\n")
+        (real / "sub" / "deep.txt").write_bytes(b"deep\r\n")
+        for mid, link in (("m3", "notes.txt"), ("m4", "sub/deep.txt")):
+            e.mems[mid]["files"] = server.link_files([link], real)
     git_init(real)  # beta-test at Documents/beta-test is a git repo, and so is a second clone elsewhere
+    if simulate:
+        subprocess.run(["git", "-C", str(real), "config", "core.autocrlf", "true"], check=True)
+        monkeypatch.setattr(server, "AS_GIT_STORES", True)
     other = tmp_path / "clones" / PROJECT
     other.mkdir(parents=True)
     git_init(other)
     monkeypatch.chdir(other)  # a session there: git, no MNEMOLITH_REPO, a repo named like the project
     assert server.git_toplevel() == other and server.project_name() == PROJECT
     before = snapshot(e)
-    assert server.check_staleness() == [] and snapshot(e) == before
-    assert "deleted" not in server.recall("pricing") and snapshot(e) == before
+    assert server.check_staleness() == []
+    after = snapshot(e)
+    assert "deleted" not in server.recall("pricing") and snapshot(e) == after
+    assert "deleted" not in str([m["history"] for m in e.mems.values()])
     assert e.values[server.REPO_KEY + PROJECT] == str(real)  # never taken over by the second repo
     assert server.checked_root[0] == real
+    if not (sys.platform == "win32" or server.AS_GIT_STORES):
+        assert after == before  # Mac and Linux: nothing changes at all
+        return
+    # Windows: the quiet upgrade may swap a CRLF raw-bytes hash for the one git stores (LF). It reads the recorded
+    # folder (the second clone is empty), so each hash is the saved one or exactly the recorded folder's hash now.
+    # Status and history never move.
+    assert {m: (v[0], v[2]) for m, v in after.items()} == {m: (v[0], v[2]) for m, v in before.items()}
+    for mid, (_, saved, _) in before.items():
+        was, got = hashes_of(saved), hashes_of(after[mid][1])
+        now = server.content_hashes(list(was), real)
+        assert all(got[k] in (was[k], now[k]) for k in was), (mid, was, got, now)
+    notes = hashes_of(after["m3"][1])["notes.txt"]
+    assert notes == server.content_hashes(["notes.txt"], real)["notes.txt"] == server.blob_hash(real / "notes.txt")
+    if simulate:  # the upgrade really happened: CRLF raw hash became the LF blob git stores
+        assert hashes_of(before["m3"][1])["notes.txt"] != notes
+        lf = subprocess.run(["git", "hash-object", "--stdin"], input=b"Deploys go out on Fridays.\n",
+                            capture_output=True, check=True).stdout.decode().strip()
+        assert notes == lf
 
 
 @pytest.mark.parametrize("how", ["git repo", "plain folder", "MNEMOLITH_PROJECT"])
