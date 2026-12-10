@@ -163,13 +163,13 @@ pipx install mnemolith
 pip install mnemolith        # Python 3.11+
 ```
 
-Those, and the installer, give you the latest stable release. To try the 0.5.0b2 beta (a pre-release) instead, ask for
+Those, and the installer, give you the latest stable release. To try the 0.5.0b3 beta (a pre-release) instead, ask for
 that exact version, then run `mnemolith setup`:
 
 ```sh
-pip install mnemolith==0.5.0b2
-uv tool install mnemolith==0.5.0b2
-pipx install mnemolith==0.5.0b2
+pip install mnemolith==0.5.0b3
+uv tool install mnemolith==0.5.0b3
+pipx install mnemolith==0.5.0b3
 ```
 
 Plain `pip install mnemolith` and `uv tool install mnemolith` don't pick a pre-release, and neither does the installer.
@@ -254,11 +254,16 @@ Set `MNEMOLITH_PORT` and run `setup` again. To uninstall: `mnemolith uninstall`,
 ### Claude Desktop extension (beta)
 
 If you only use Claude Desktop, you can install Mnemolith as a Claude Desktop extension instead, without a terminal.
-Download `mnemolith-0.5.0b2.mcpb` from the [GitHub release](https://github.com/anishchugh05/mnemolith/releases)
-and install it in Claude Desktop. You need to be signed in to Claude. Double-click the downloaded file, or in Claude
-Desktop go to Settings › Extensions › Advanced settings › Install Extension… (the menu may be named differently in
-newer versions). Claude Desktop asks which folder Mnemolith should remember things for. Pick the one you usually
-work in.
+Download `mnemolith-0.5.0b3.mcpb` from the [GitHub release](https://github.com/anishchugh05/mnemolith/releases)
+and install it in Claude Desktop. You need to be signed in to Claude.
+
+- **On a Mac:** double-click the downloaded file, or in Claude Desktop go to Settings › Extensions › Advanced
+  settings › Install Extension….
+- **On Windows:** double-clicking a `.mcpb` file doesn't open Claude, so in Claude Desktop go to Settings › Desktop
+  app › Extensions › Advanced settings › Install Extension… and pick the downloaded file.
+
+The menu may be named differently in newer versions. Claude Desktop asks which folder Mnemolith should remember
+things for. Pick the one you usually work in.
 
 The first run needs an internet connection: on a Mac we measured about 250 MB of downloads and about 700 MB of disk
 space (Windows hasn't been measured yet). The extension is for Apple Silicon Macs (macOS 14 or newer) and 64-bit Windows.
@@ -791,7 +796,7 @@ Mnemolith is v1 and early. It works end to end in automated tests and is now bei
   isn't their own, newer or not, so a 0.4.5 install (the Claude Code plugin, say) next to a 0.5 one can take turns
   restarting it. 0.5 notices an older install taking the engine back within 30 minutes of replacing it, and has
   your AI tell you, once per session, that every copy should be the same version; during a beta it names the exact
-  version to install (like `mnemolith==0.5.0b2`). During the beta the Claude Code plugin stays on 0.4.5: don't use
+  version to install (like `mnemolith==0.5.0b3`). During the beta the Claude Code plugin stays on 0.4.5: don't use
   it while testing the beta, or remove it.
 
 **Engine limitations:**
@@ -833,11 +838,11 @@ crash_test.py                kill -9 crash-safety test
 ## Releasing
 
 Bump every version number (`pyproject.toml`, `mnemolith/__init__.py`, `server.json`, the tag line below, and, for a
-stable version, the website) with `python3 scripts/bump_version.py 0.5.0b2`, run `uv lock` (the script doesn't touch
+stable version, the website) with `python3 scripts/bump_version.py 0.5.0b3`, run `uv lock` (the script doesn't touch
 the root `uv.lock`), check `git diff`, commit, then:
 
 ```sh
-git tag v0.5.0b2 && git push --tags
+git tag v0.5.0b3 && git push --tags
 ```
 
 Once the release is on PyPI, point the Claude Code plugin at it: `python3 scripts/bump_version.py 0.4.0 --plugin`,
