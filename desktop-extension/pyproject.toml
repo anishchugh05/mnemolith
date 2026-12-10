@@ -3,9 +3,9 @@
 # Build it with `python scripts/build_mcpb.py`; move the pin with `python scripts/bump_version.py X --extension`.
 [project]
 name = "mnemolith-desktop-extension"
-version = "0.5.0b2"
+version = "0.5.0b3"
 requires-python = "==3.12.*"
-dependencies = ["mnemolith==0.5.0b2"]
+dependencies = ["mnemolith==0.5.0b3"]
 
 [tool.uv]
 package = false
