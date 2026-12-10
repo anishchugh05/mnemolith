@@ -657,14 +657,26 @@ def test_couldnt_tell_keeps_the_saved_hash_and_refuses_a_new_link_with_try_again
     mems["m1"] = {"status": "active", "text": "Prices go up in May.", "project": "notes",
                   "files": server.link_files(["paper.pdf#page-3", "paper.pdf#page-1"], folder)}
     monkeypatch.setattr(server, "_hashes", {})
-    monkeypatch.setattr(pdfpart, "SECONDS", 0.01)  # every read runs out of time
+    # Every read runs out of time. Raised where the child is asked, not by a tiny SECONDS: a child that finished
+    # within one POLL (or while the poll loop's sleep overran on a busy machine) gave a real answer, so that flaked.
+    reads, real_ask = [], pdfpart._ask
+
+    def out_of_time(*a, **k):
+        reads.append(a)
+        raise pdfpart.Busy("reading the PDF took too long")
+    monkeypatch.setattr(pdfpart, "_ask", out_of_time)
     assert server.check_staleness("notes", folder) == [] and mems["m1"]["status"] == "active"
+    assert reads, "the check never read the PDF, so this proves nothing"
     team.init(folder)
+    tried = len(reads)
     assert team._changed(team.Memory(name="x", path=folder / "x.md", text="t",
                                      files=[("paper.pdf#page-3", "c1-000000000000")]), folder) == []
+    assert len(reads) > tried, "read again: a couldn't-tell answer is never kept"
+    tried = len(reads)
     assert server.link_problem(["paper.pdf#page-3"], folder) == (
         "paper.pdf couldn't be read just now (it took too long, or the computer is busy); try again in a moment.")
-    monkeypatch.setattr(pdfpart, "SECONDS", 10.0)
+    assert len(reads) > tried
+    monkeypatch.setattr(pdfpart, "_ask", real_ask)
     assert server.check_staleness("notes", folder) == [] and mems["m1"]["status"] == "active"
     assert server.content_hashes(["paper.pdf#page-3"], folder)["paper.pdf#page-3"].startswith("c1-")
     assert path.exists()

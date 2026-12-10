@@ -773,12 +773,14 @@ def test_open_dashboard_against_a_real_engine(scratch_home, monkeypatch, capfd, 
         assert config.STAMP_FILE.read_text(encoding="utf-8") == f"{engine.__version__} {engine.jar_fingerprint()}"
         assert capfd.readouterr().out == ""
     finally:
-        if ui._background is not None and ui._background[2].is_alive():  # never a server whose loop is not running
-            ui._background[1].shutdown()
-            ui._background[2].join(5)
-        if server._db is not None:
-            server._db.close()
-        engine.stop()
+        try:
+            if ui._background is not None and ui._background[2].is_alive():  # never a server whose loop is not running
+                ui._background[1].shutdown()
+                ui._background[2].join(5)
+            if server._db is not None:
+                server._db.close()
+        finally:
+            engine.stop()  # the engine is stopped even if closing the dashboard fails
     deadline = time.time() + 10
     while port_open(port) and time.time() < deadline:
         time.sleep(0.2)

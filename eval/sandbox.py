@@ -261,6 +261,96 @@ def sweep(root: Path = None, cache: Path = None) -> list:
     return report
 
 
+def run_child(cmd, timeout=None, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run(cmd, capture_output=True, text=True), but the child gets its own process group, and if this
+    process is interrupted or fails while it waits (Ctrl-C, SIGTERM, a timeout), the whole group is stopped before the
+    error goes on. subprocess.run only kills the child itself: `uv run` dies, and the seed.py it started (or the MCP
+    server under claude) is left running. It then outlives the run, starts the run's engine again after the sandbox
+    has stopped it and deleted its home, and that engine is never stopped."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         start_new_session=hasattr(os, "killpg"), **kwargs)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:
+        problems = stop_group(p)
+        if problems:  # a warning: the error that got us here goes on either way
+            print("\nClean-up of `" + " ".join(map(str, cmd))[:80] + "`: " + " ".join(problems), file=sys.stderr)
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def group_members(pgid: int) -> list:
+    """[(pid, stat)] of the processes in process group `pgid`, from `ps`. Raises SandboxError, with the cause, when
+    `ps` can't list them."""
+    try:
+        ps = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SandboxError(f"`ps` couldn't list the processes ({e})")
+    if ps.returncode != 0:
+        raise SandboxError(f"`ps` couldn't list the processes (exit {ps.returncode}: {ps.stderr.strip()[:200]})")
+    members = []
+    for line in ps.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].isdigit() and parts[1] == str(pgid):
+            members.append((int(parts[0]), parts[2]))
+    return members
+
+
+def _left_in(pgid: int) -> str:
+    """What is left in the group, for a problem message: its members, or why `ps` couldn't say."""
+    try:
+        return f"left in it: {group_members(pgid)}"
+    except SandboxError as e:
+        return str(e)
+
+
+def stop_group(p: subprocess.Popen) -> list:
+    """Stops p and everything in its process group (its children and theirs), and waits until they're gone. Returns
+    problems, as sentences ([] when all went well). The group is the new session run_child made for p, so only p and
+    its descendants are ever in it, and nothing else is signalled."""
+    if not hasattr(os, "killpg"):  # Windows: no process groups to signal; the eval doesn't run there anyway
+        p.kill()
+        p.wait()
+        return []
+
+    def gone() -> bool:
+        p.poll()  # reap the leader, so a finished group really is empty
+        try:
+            os.killpg(p.pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:  # macOS: also when only zombies are left. Gone only if ps agrees
+            try:
+                return all(stat.startswith("Z") for _pid, stat in group_members(p.pid))
+            except SandboxError:
+                return False  # can't tell: not gone; the problem message says why
+        return False
+
+    problems = []
+    for sig in (signal.SIGTERM, KILL):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            if gone():
+                break
+            problems = [f"Couldn't signal process group {p.pid}: a process in it is still running and can't be "
+                        f"stopped from here ({_left_in(p.pid)})."]
+            break
+        deadline = time.time() + 5
+        while time.time() < deadline and not gone():
+            time.sleep(0.05)
+        if gone():
+            break
+    else:
+        problems = [f"Process group {p.pid} still has running processes after SIGKILL ({_left_in(p.pid)})."]
+    if p.poll() is None:
+        p.kill()  # p itself is ours either way
+    p.wait()
+    return problems
+
+
 def install_signal_handlers() -> None:
     """Turns SIGTERM (and SIGHUP, where it exists) into SystemExit, so `with Sandbox(...)` blocks clean up on them as
     they do on Ctrl-C."""
