@@ -153,6 +153,108 @@ with s.Sandbox("run", root=Path({str(root)!r}), cache=Path({str(tmp_path / "cach
     assert wait_for(lambda: not sandbox.alive(engine_pid), timeout=5)
 
 
+GRANDCHILD = """
+import subprocess, sys, time
+g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])  # as `uv run` starts seed.py
+open(sys.argv[1], "w").write(str(g.pid))
+time.sleep(120)
+"""
+
+
+@posix_only
+def test_a_childs_own_children_are_stopped_when_it_runs_out_of_time(tmp_path):
+    ready = tmp_path / "grandchild"
+    with pytest.raises(subprocess.TimeoutExpired):
+        sandbox.run_child([sys.executable, "-c", GRANDCHILD, str(ready)], timeout=5)
+    assert ready.exists() and ready.read_text(encoding="utf-8"), "the grandchild never started: this proves nothing"
+    assert wait_for(lambda: not sandbox.alive(int(ready.read_text(encoding="utf-8"))), timeout=10)
+
+
+@posix_only
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM"])
+def test_a_childs_own_children_are_stopped_when_the_run_is_interrupted(tmp_path, sig):
+    """What leaked an engine: only run.py got the signal, subprocess.run killed `uv run`, and the seed.py under it
+    lived on and started the run's engine again after the sandbox had stopped it."""
+    ready = tmp_path / "grandchild"
+    script = f"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("s", {str(EVAL / "sandbox.py")!r})
+s = importlib.util.module_from_spec(spec); spec.loader.exec_module(s)
+s.install_signal_handlers()
+s.run_child([sys.executable, "-c", {GRANDCHILD!r}, {str(ready)!r}])
+"""
+    run = subprocess.Popen([sys.executable, "-c", script], stderr=subprocess.DEVNULL)
+    try:
+        assert wait_for(lambda: ready.exists() and ready.read_text(encoding="utf-8")), "the grandchild never started"
+        grandchild = int(ready.read_text(encoding="utf-8"))
+        run.send_signal(getattr(signal, sig))  # to run.py alone, as `kill <pid>` does, not to its process group
+        assert run.wait(timeout=30) != 0
+        assert wait_for(lambda: not sandbox.alive(grandchild), timeout=10), "the child's own child is still running"
+    finally:
+        run.kill()
+        run.wait()
+
+
+@posix_only
+@pytest.mark.parametrize("left, problem", [("Z", False), ("S", True)])
+def test_a_group_that_cant_be_signalled_is_gone_only_if_just_zombies_are_left(monkeypatch, left, problem):
+    """macOS answers EPERM to killpg when only zombies are left in the group: that counts as gone. EPERM with a live
+    process left in it is a clean-up problem, never "gone"."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    try:
+        def denied(pgid, sig):
+            assert pgid == child.pid  # only ever the child's own group
+            raise PermissionError(1, "Operation not permitted")
+        monkeypatch.setattr(sandbox.os, "killpg", denied)
+        monkeypatch.setattr(sandbox, "group_members", lambda pgid: [(child.pid, left)])
+        problems = sandbox.stop_group(child)
+        assert bool(problems) == problem, problems
+        if problem:
+            assert "still running" in problems[0]
+        assert child.poll() is not None  # the child itself is stopped either way
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+@posix_only
+@pytest.mark.parametrize("ps, cause", [(FileNotFoundError(2, "No such file or directory: 'ps'"), "No such file"),
+                                       ((1, "ps: illegal option"), "exit 1: ps: illegal option")])
+def test_when_the_process_list_fails_the_problem_says_why_and_it_isnt_called_gone(monkeypatch, ps, cause):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    real_run = subprocess.run
+
+    def run(cmd, **kwargs):
+        if cmd[0] != "ps":
+            return real_run(cmd, **kwargs)
+        if isinstance(ps, BaseException):
+            raise ps
+        return subprocess.CompletedProcess(cmd, ps[0], "", ps[1])
+    try:
+        monkeypatch.setattr(sandbox.os, "killpg", lambda pgid, sig: (_ for _ in ()).throw(PermissionError(1, "EPERM")))
+        monkeypatch.setattr(sandbox.subprocess, "run", run)
+        problems = sandbox.stop_group(child)
+        assert len(problems) == 1 and "still running" in problems[0] and cause in problems[0], problems
+        assert child.poll() is not None
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+@posix_only
+def test_group_members_lists_a_live_child_and_nothing_once_it_has_gone():
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    try:
+        members = sandbox.group_members(child.pid)
+        assert members and members[0][0] == child.pid and not members[0][1].startswith("Z")
+    finally:
+        child.kill()
+        child.wait()
+    assert sandbox.group_members(child.pid) == []
+
+
 @posix_only
 def test_a_pid_that_isnt_the_runs_engine_is_never_killed(caller, root):
     box = open_box(root).__enter__()
@@ -261,24 +363,43 @@ def your_store(tmp_path):
                MNEMOLITH_PROJECT="your-project", MNEMOLITH_SOURCE="test")
     env.pop("MNEMOLITH_REPO", None)
     own = dict(env, PYTHONPATH=str(REPO), PYTHONIOENCODING="utf-8")  # this repo's mnemolith, for the stand-in's own commands only
-    out = subprocess.run([sys.executable, "-c", "from mnemolith import engine, server; engine.ensure_running(); "
-                          "print(server.remember('Your own memory, which no eval run may change.'))"],
-                         cwd=tmp_path, env=own, capture_output=True, text=True, timeout=120, encoding="utf-8")
-    assert out.returncode == 0 and "Saved" in out.stdout, out.stdout + out.stderr
-    try:
+    try:  # stopped even when starting it or saving the memory fails, times out or is interrupted
+        out = subprocess.run([sys.executable, "-c", "from mnemolith import engine, server; engine.ensure_running(); "
+                              "print(server.remember('Your own memory, which no eval run may change.'))"],
+                             cwd=tmp_path, env=own, capture_output=True, text=True, timeout=120, encoding="utf-8")
+        assert out.returncode == 0 and "Saved" in out.stdout, out.stdout + out.stderr
         yield env, home, port
     finally:
-        subprocess.run([sys.executable, "-m", "mnemolith", "stop"], env=own, capture_output=True, timeout=60)
+        stop = subprocess.run([sys.executable, "-m", "mnemolith", "stop"], env=own, capture_output=True, text=True,
+                              timeout=60, encoding="utf-8", errors="replace")
+        # a failed stop fails the teardown with what it said; the session's leak check is the fallback after that
+        assert stop.returncode == 0, f"`mnemolith stop` failed (exit {stop.returncode}): {stop.stdout}{stop.stderr}"
 
 
-def dry_run(env, tmp_path, suite="v2", arms="mnemolith", task="price-speed"):
-    """run.py --dry-run of one task, testing this repo's code. No Claude."""
-    env = dict(env, EVAL_RUNS_DIR=str(tmp_path / "runs"), EVAL_SANDBOX_LOG=str(tmp_path / "sandbox-log.jsonl"),
-               PYTHONIOENCODING="utf-8")
-    return subprocess.Popen([sys.executable, "run.py", "--dry-run", "--local", "--suite", suite,
-                             "--arms", arms, "--tasks", task],
-                            cwd=EVAL, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            encoding="utf-8")
+@pytest.fixture
+def dry_run(tmp_path):
+    """Starts run.py --dry-run of one task, testing this repo's code. No Claude. A run still going when the test ends
+    (it failed or was interrupted) gets SIGTERM, which run.py's sandbox turns into a clean-up of its engine and home;
+    the leak check in conftest.py catches anything left after that."""
+    runs = []
+
+    def start(env, suite="v2", arms="mnemolith", task="price-speed"):
+        env = dict(env, EVAL_RUNS_DIR=str(tmp_path / "runs"), EVAL_SANDBOX_LOG=str(tmp_path / "sandbox-log.jsonl"),
+                   PYTHONIOENCODING="utf-8")
+        runs.append(subprocess.Popen([sys.executable, "run.py", "--dry-run", "--local", "--suite", suite,
+                                      "--arms", arms, "--tasks", task],
+                                     cwd=EVAL, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     encoding="utf-8"))
+        return runs[-1]
+    yield start
+    for run in runs:
+        if run.poll() is None:
+            run.terminate()
+            try:
+                run.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                run.kill()
+                run.communicate()
 
 
 def your_memories(port):
@@ -307,14 +428,14 @@ def check_nothing_left(tmp_path, home, port, before, memories_before):
     # round 3: two teammates' personal memories and team memory, whose settings live in the home (team.py)
     ("v3", "mnemolith,team", "payments-ours"),
 ])
-def test_a_dry_run_never_touches_your_store_even_while_your_engine_runs(your_store, tmp_path, suite, arms, task):
+def test_a_dry_run_never_touches_your_store_even_while_your_engine_runs(your_store, dry_run, tmp_path, suite, arms, task):
     env, home, port = your_store
     before, memories_before = snapshot(home), your_memories(port)
     assert len(memories_before) == 1
     time.sleep(1)
     assert snapshot(home) == before, "your store changes by itself, so this test can't tell anything"
 
-    run = dry_run(env, tmp_path, suite, arms, task)
+    run = dry_run(env, suite, arms, task)
     out, err = run.communicate(timeout=600)
     assert run.returncode == 0, out + err
 
@@ -329,10 +450,10 @@ def test_a_dry_run_never_touches_your_store_even_while_your_engine_runs(your_sto
 @posix_only
 @pytest.mark.engine
 @needs_engine
-def test_a_dry_run_interrupted_partway_cleans_up_and_never_touches_your_store(your_store, tmp_path):
+def test_a_dry_run_interrupted_partway_cleans_up_and_never_touches_your_store(your_store, dry_run, tmp_path):
     env, home, port = your_store
     before, memories_before = snapshot(home), your_memories(port)
-    run = dry_run(env, tmp_path)
+    run = dry_run(env)
     sandboxes = tmp_path / "runs" / ".sandboxes"
 
     def engine_started():

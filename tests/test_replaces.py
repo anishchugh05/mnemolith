@@ -210,7 +210,11 @@ class Scratch:
     def stop(self):
         if self.process and self.process.poll() is None:
             self.process.terminate()
-            self.process.wait(timeout=30)
+            try:
+                self.process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.process.kill()  # never left running, even when it won't shut down
+                self.process.wait(timeout=30)
         assert not port_open(self.port), "the scratch engine is still listening"
 
     def restart(self):
@@ -271,8 +275,8 @@ def scratch(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
     s = Scratch(data)
-    s.start()
-    try:
+    try:  # stopped even when it starts but never answers
+        s.start()
         yield s
     finally:
         s.stop()

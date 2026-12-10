@@ -35,7 +35,6 @@ import importlib
 import json
 import random
 import shutil
-import subprocess
 import sys
 import time
 from datetime import datetime
@@ -77,7 +76,7 @@ ALLOWED_TOOLS = [
 
 
 def sh(cmd, cwd, env=None, check=True):
-    p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    p = sandbox.run_child(cmd, cwd=cwd, env=env)  # stops the child's own children too if the run is interrupted
     if check and p.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd)} failed:\n{p.stdout}{p.stderr}")
     return p
@@ -209,7 +208,7 @@ def ask_claude(run_dir, prompt, config, model, transcript, box):
     if model:
         cmd += ["--model", model]
     started = time.time()
-    p = subprocess.run(cmd, cwd=run_dir, env=box.env(), capture_output=True, text=True, timeout=1200)
+    p = sandbox.run_child(cmd, cwd=run_dir, env=box.env(), timeout=1200)
     transcript.write_text(p.stdout + ("\n" + p.stderr if p.stderr else ""))
     out = {"seconds": round(time.time() - started, 1), "tool_calls": 0, "memory_calls": 0, "answer": "",
            "turns": None, "tokens": None, "cost_usd": None, "error": p.returncode != 0, "model": None}

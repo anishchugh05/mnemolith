@@ -1,6 +1,8 @@
 """Tests marked `engine` start real engines and take several seconds, so `python -m pytest tests` skips them.
 Run them with `python -m pytest tests -m engine` (the release checklist does)."""
 import os
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -13,8 +15,177 @@ from mnemolith import config as _config  # noqa: E402
 _IMPORT_HOME = _config.HOME  # the real home, before any test changes it
 
 
+_BASETEMP = pytest.StashKey()  # this run's basetemp, recorded by the record_basetemp fixture
+_OLD_SIGTERM = pytest.StashKey()
+
+
+def _sigterm(signum, frame):
+    raise KeyboardInterrupt("SIGTERM")
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "engine: starts real engines (slow); run with -m engine")
+    # SIGTERM (`kill <pytest pid>`, a CI timeout) would end pytest at once, skipping every fixture's finalizer and the
+    # leak check below, so engines tests started would keep running. As KeyboardInterrupt, pytest stops the way it
+    # does on Ctrl-C: the fixtures are torn down and pytest_sessionfinish runs.
+    import signal
+    import threading
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        config.stash[_OLD_SIGTERM] = signal.signal(signal.SIGTERM, _sigterm)
+
+
+def pytest_unconfigure(config):
+    import signal
+    if _OLD_SIGTERM in config.stash:
+        old = config.stash[_OLD_SIGTERM]  # None when the old handler wasn't set from Python
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if old is None else old)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def record_basetemp(request, tmp_path_factory):
+    """Records this run's basetemp for the leak check: every tmp folder, and so every test engine's --dir, is under it."""
+    request.config.stash[_BASETEMP] = tmp_path_factory.getbasetemp()
+
+
+class CouldntCheck(Exception):
+    """The running processes couldn't be listed, so it's unknown whether an engine was left running."""
+
+
+def _argv(pid: int, command: str) -> list:
+    """The process's arguments: exact from /proc/<pid>/cmdline where there is one (Linux), else `ps`'s command split
+    at white space (macOS), which can't tell an argument with a space in it from two. That only ever makes an engine
+    fail to match (a basetemp with a space in it), never makes another process match."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        if raw:
+            return raw.rstrip(b"\0").decode("utf-8", "replace").split("\0")
+    except OSError:
+        pass
+    return command.split()
+
+
+def _engine_dir(argv: list):
+    """The --dir of a Mnemolith engine's arguments: the program is java, run with `-jar <...>/mnemolith-engine.jar`,
+    and `--dir <folder>` is one of its arguments. None for any other process, whatever its command line mentions."""
+    if not argv or Path(argv[0]).name.lower() not in ("java", "java.exe"):
+        return None
+    try:
+        jar = argv[argv.index("-jar") + 1]
+        folder = argv[argv.index("--dir", argv.index("-jar")) + 1]
+    except (ValueError, IndexError):
+        return None
+    return Path(folder) if Path(jar).name == "mnemolith-engine.jar" else None
+
+
+def _engines_under(base) -> list:
+    """(pid, its --dir) of every Mnemolith engine process (java -jar .../mnemolith-engine.jar) whose --dir is inside
+    the folder `base`, compared as resolved paths. Nothing else ever matches: not your own engine (its --dir is in
+    ~/.mnemolith), not another pytest run's (its own basetemp), not a process that only mentions them.
+    Raises CouldntCheck when `ps` can't be run, times out or fails: that's never taken for "none"."""
+    import subprocess
+    base = Path(base).resolve()
+    try:
+        ps = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,command="], capture_output=True, text=True, timeout=10,
+                            encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError) as e:
+        raise CouldntCheck(f"`ps` couldn't be run ({e})")
+    if ps.returncode != 0:
+        raise CouldntCheck(f"`ps` failed (exit {ps.returncode}): {ps.stderr.strip()[:200]}")
+    found = []
+    for line in ps.stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if not pid.isdigit() or "mnemolith-engine.jar" not in command:
+            continue
+        folder = _engine_dir(_argv(int(pid), command))
+        if folder is not None and base in folder.resolve().parents:
+            found.append((int(pid), str(folder)))
+    return found
+
+
+def _stop(pid: int) -> bool:
+    """Stops one leaked engine by its PID: SIGTERM, then SIGKILL after 10 seconds. True once it's gone; False if it is
+    still running 5 seconds after SIGKILL."""
+    import signal
+    import time
+
+    def alive():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        try:  # an engine a test started is pytest's child: once it exits it's a zombie until reaped, not running
+            done, _ = os.waitpid(pid, os.WNOHANG)
+            return done == 0
+        except ChildProcessError:
+            return True  # not our child, and still there
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return True
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            if not alive():
+                return True
+            time.sleep(0.1)
+    return False
+
+
+def _leak_report(base, grace: float = 5.0) -> list:
+    """Lines to report for engines under `base` still running after `grace` seconds (one a fixture has just stopped
+    may take a moment to exit); [] when there are none. The leaked ones are stopped by PID, and any that won't stop
+    are named. CouldntCheck goes on."""
+    import time
+    deadline = time.time() + grace
+    leaked = _engines_under(base)
+    while leaked and time.time() < deadline:
+        time.sleep(0.2)
+        leaked = _engines_under(base)
+    if not leaked:
+        return []
+    lines = [f"LEAKED ENGINES: {len(leaked)} engine(s) started by this run were still running after it ended:"]
+    survivors = []
+    for pid, folder in leaked:
+        lines.append(f"  pid {pid}: --dir {folder}")
+        if not _stop(pid):
+            survivors.append(pid)
+    if survivors:
+        lines.append(f"Still running after SIGKILL: {', '.join(map(str, survivors))}. Stop them by hand.")
+    else:
+        lines.append("They are stopped now.")
+    lines.append("Find the test that started them and make it stop its engine.")
+    return lines
+
+
+@pytest.hookimpl(trylast=True)  # after pytest's own sessionfinish, which tears the fixtures down after an interrupt
+def pytest_sessionfinish(session, exitstatus):
+    """Fails the run if an engine a test started is still running once every test and fixture is done, and stops it:
+    each test that starts one must stop it, passed, failed or interrupted. Only engines whose data folder (--dir) is
+    under this run's basetemp count; nothing else is ever signalled. A check that can't be done fails the run too."""
+    base = session.config.stash.get(_BASETEMP, None)
+    if base is None:
+        return  # no test ran, so none started an engine
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if sys.platform == "win32":
+        if reporter:
+            reporter.write_line("Leaked-engine check skipped: it reads command lines with `ps`, which Windows lacks.")
+        return
+    try:
+        lines = _leak_report(base)
+    except CouldntCheck as e:
+        lines = [f"LEAKED-ENGINE CHECK FAILED: {e}. It's unknown whether a test left an engine running; check with "
+                 f"`ps -A -ww -o pid=,command= | grep mnemolith-engine.jar` for --dir under {base}."]
+    if not lines:
+        return
+    if reporter:
+        reporter.write("\n")  # the progress line has no newline yet
+        reporter.write_sep("=", "leaked engines", red=True)
+        for line in lines:
+            reporter.write_line(line)
+    else:
+        print("\n".join(lines), file=sys.stderr)
+    if session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_collection_modifyitems(config, items):
