@@ -478,6 +478,57 @@ def relative(path: str, root: Optional[Path] = None) -> str:
     return p.as_posix()
 
 
+def _within(where: Path, folder: Path) -> Optional[str]:
+    """`where` (an absolute, normalized path) relative to `folder` as a posix path ("." for the folder itself), or
+    None when it isn't in it. Both spellings of `folder` count: as given and resolved (/var is /private/var on a
+    Mac)."""
+    bases = [Path(os.path.normpath(folder))]
+    try:
+        bases.append(folder.resolve())
+    except OSError:
+        pass
+    for base in bases:
+        try:
+            return where.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return None
+
+
+def outside_link(link: str, root: Path) -> bool:
+    """Whether a saved personal link points outside the project's folder `root`, judged from the link alone, without
+    looking at the disk: an absolute path that isn't in `root`, or a relative one whose ".." leaves it ("../x.py",
+    "a/../../x.py#name"). Such a link is never read (content_hashes): links_root refuses to save one, so it was
+    saved before that was checked."""
+    p = Path(link.strip())
+    if not p.anchor and ".." not in p.parts:  # anchor: also "/x" or "C:x" on Windows, which aren't is_absolute
+        return False
+    return _within(Path(os.path.normpath(Path(root) / p)), Path(root)) is None
+
+
+def from_session(path: str, root: Path, also: Optional[Path] = None) -> Optional[str]:
+    """A link as given in this session, made relative to the project's folder `root` (repo_root), as it's saved.
+    A plain relative link ("a.py", "src/a.py", "a.py#name") is a path from `root`, as before, whatever subfolder the
+    session is in. A link with ".." is resolved from the session's own folder (workdir: where the AI tool runs,
+    maybe a subfolder of `root`), so "../README.md" from a src/ session is "README.md". An absolute path is made
+    relative as `relative` does. None when it lands outside `root`, and outside `also` (the project's recorded
+    folder, when this session is in another one): links_root refuses it."""
+    p = Path(path.strip())
+    if p.anchor:  # absolute; also "/x" or "C:x" on Windows, which aren't is_absolute
+        target = p.resolve()
+    elif ".." in p.parts:
+        target = workdir() / p
+    else:
+        return p.as_posix()
+    target = Path(os.path.normpath(target))
+    for folder in (root, also):
+        if folder is not None:
+            rel = _within(target, Path(folder))
+            if rel is not None:
+                return rel
+    return None
+
+
 class OutOfTime(Exception):
     """Raised by blob_hash or team.fingerprint when their `stop` says a search's time is up."""
 
@@ -873,6 +924,23 @@ class NotInProjectFolder(FileBusy):
     FileBusy's message shows this one, and nothing is saved."""
 
 
+class OutsideProjectFolder(NotInProjectFolder):
+    """Raised by links_root and link_files when a link points outside the project's folder (an absolute path, or
+    one whose ".." leaves it): only files inside it are linked, so nothing is saved."""
+
+
+def outside_sentence(links: List[str], project: Optional[str], folder: Path, session: bool = True) -> str:
+    """Why links that point outside the project's folder aren't saved. Names each link as it was given; ends with
+    "Nothing changed.". `session`: the links were resolved from this session's folder (links_root)."""
+    one = len(links) == 1
+    dots = session and any(".." in Path(p.strip()).parts for p in links)
+    whose = f"{project}'s" if project else "the project's"
+    return (f"Not saved: {' and '.join(p.strip() for p in links)} {'is' if one else 'are'} outside {whose} folder "
+            f"({shown_folder(folder)}), and Mnemolith only links files inside it"
+            + (f" (a link with \"..\" is read from this session's folder, {shown_folder(workdir())})" if dots else "")
+            + ". Link files inside the folder, as paths from its top folder. Nothing changed.")
+
+
 class UnreadableFile(FileBusy):
     """Raised by link_files for a file that may be there but couldn't be read (UNREADABLE): nothing may be saved
     with a hash that isn't the file's. A FileBusy, so every caller that shows FileBusy's message shows this one."""
@@ -913,10 +981,18 @@ def content_hashes(paths: List[str], root: Optional[Path] = None, changing: bool
     while it was read (FileChanging) is UNREADABLE too, unless the caller asks for `changing`: then it's CHANGING.
     Only callers that handle it ask (check_staleness, link_files, confirm, Mender's rules). A cloud file that isn't
     on this computer is NOT_DOWNLOADED, and is never read (Windows only, see CLOUD_FILES).
-    `why`, when given, gets link -> PERMISSION or OTHER_ERROR (read_problem) for each UNREADABLE link."""
+    `why`, when given, gets link -> PERMISSION or OTHER_ERROR (read_problem) for each UNREADABLE link.
+    A link that points outside `root` (outside_link: saved before those were refused) is never looked at: it's
+    UNREADABLE, with OTHER_ERROR."""
     from . import team  # team imports this module
     root = root or repo_root()
     result = {}
+    outside = {p for p in paths if outside_link(p, root)}
+    for p in outside:
+        result[p] = UNREADABLE
+        if why is not None:
+            why[p] = OTHER_ERROR
+    paths = [p for p in paths if p not in outside]
     pages = _pdf_pages(paths, root, like or {})  # one read of each PDF for all its page links
     for p in paths:
         path, name = team.split_link(root, p)
@@ -1115,20 +1191,27 @@ def document_part_problem(target: Path, path: str, name: str) -> str:
 def links_root(paths: List[str], project: Optional[str] = None) -> tuple:
     """For a save in this session with links: (the folder they're hashed in, the links relative to it). That's the
     folder check_staleness will check them in (project_root): the project's recorded folder when it has one, else
-    this session's (repo_root). Paths are made relative to the session's folder first, so the same link points at
-    the same file in the recorded folder. Raises NotInProjectFolder when the recorded folder is gone or can't be
-    opened (whatever this folder is called: only `mnemolith add` or Add project move a project), or when the
-    session isn't in it and a linked file isn't there: a link is never hashed in a folder it won't be checked in.
+    this session's (repo_root). Paths are made relative to the session's folder first (from_session), so the same
+    link points at the same file in the recorded folder. Raises OutsideProjectFolder when a link lands outside the
+    project's folder (an absolute path, or one whose ".." leaves it). Raises NotInProjectFolder when the recorded
+    folder is gone or can't be opened (whatever this folder is called: only `mnemolith add` or Add project move a
+    project), or when the session isn't in it and a linked file isn't there: a link is never hashed in a folder it
+    won't be checked in.
     `project`: the project whose folder it is (propose_fix passes the memory's own), else this session's. Another
     project with no recorded folder raises NotInProjectFolder: this session's folder is never used for it."""
     from . import team
     session = repo_root()
-    rel = [relative(p, session) for p in paths if p.strip()]
     own = project_name()
     project = project or own
-    if not recorded_folder(project):
-        if project != own:
-            raise NotInProjectFolder(hints.project_folder_unknown(project))
+    recorded = recorded_folder(project)
+    if not recorded and project != own:
+        raise NotInProjectFolder(hints.project_folder_unknown(project))
+    given = [p for p in paths if p.strip()]
+    rel = [from_session(p, session, Path(recorded) if recorded else None) for p in given]
+    outside = [p for p, r in zip(given, rel) if r is None]
+    if outside:  # never hashed, never saved: a link outside the project's folder isn't the project's
+        raise OutsideProjectFolder(outside_sentence(outside, project, Path(recorded) if recorded else session))
+    if not recorded:
         return session, rel
     folder, problem = project_root(project)
     if problem:
@@ -1154,11 +1237,15 @@ def links_root(paths: List[str], project: Optional[str] = None) -> tuple:
 
 def link_files(paths: List[str], root: Optional[Path] = None) -> str:
     """["a.py", "b.yml#timeout"] -> "a.py@<hash>,b.yml#timeout@<hash>": the files (or parts of files) plus a
-    snapshot of their contents. Without `root`, in the folder they'll be checked in (links_root)."""
+    snapshot of their contents. Without `root`, in the folder they'll be checked in (links_root). A link outside
+    the folder (outside_link) raises OutsideProjectFolder, and is never read."""
     if root is None:
         root, rel = links_root(paths)
     else:
         rel = [relative(p, root) for p in paths if p.strip()]
+        outside = [p for p in rel if outside_link(p, root)]
+        if outside:
+            raise OutsideProjectFolder(outside_sentence(outside, None, root, session=False))
     hashes = content_hashes(rel, root, changing=True)
     busy = [p for p in rel if hashes[p] == CHANGING]
     if busy:  # never save "missing" (or a guess) for a file that's there: the memory would be flagged for nothing
@@ -1358,7 +1445,9 @@ def couldnt_check(snap: Optional[dict] = None) -> Optional[dict]:
     root = snap.get("root") or repo_root()
     links = sorted({link for links in by_memory.values() for link in links})
     reasons = {snap.get("why", {}).get(link, OTHER_ERROR) for link in links}
-    return {"files": len({team.split_link(root, link)[0] for link in links}), "links": links,
+    files = {(link.rpartition("#")[0] or link) if outside_link(link, root) else team.split_link(root, link)[0]
+             for link in links}  # an outside link isn't looked at, not even by split_link
+    return {"files": len(files), "links": links,
             "reason": reasons.pop() if len(reasons) == 1 else "mixed", "memories": list(by_memory),
             "team_failed": failed}
 
@@ -1367,7 +1456,8 @@ def couldnt_check_note(root: Optional[Path] = None, snap: Optional[dict] = None)
     """How a check_staleness (its snapshot `snap`, or the last one) explains what it couldn't check: the project's
     folder, if it couldn't be found or opened; or how many files couldn't be read and why, what to do
     (hints.files_unchecked), and one line per memory naming them. In plain mode a link to a part reads as plain
-    words (team.plain_link)."""
+    words (team.plain_link). A link outside the project's folder (outside_link) is named as saved, and said to be
+    outside it."""
     snap = snap if snap is not None else _last_check()
     if snap.get("folder"):
         f = snap["folder"]
@@ -1376,17 +1466,25 @@ def couldnt_check_note(root: Optional[Path] = None, snap: Optional[dict] = None)
     what = couldnt_check(snap)
     if not what:
         return []
+    root = root or snap.get("root") or repo_root()
+    outside = {link for link in what["links"] if outside_link(link, root)}
     if hints.plain():
         from . import team
-        root = root or snap.get("root") or repo_root()
-        named = {link: team.plain_link(link, root) for link in what["links"]}
+        named = {link: team.plain_link(link, root) for link in what["links"] if link not in outside}
     else:
         named = {}
     out = [hints.files_unchecked(what["files"], what["reason"])] if what["files"] else []
     if what.get("team_failed"):
         out.append(hints.team_files_unchecked())
     for mid, links in {**snap.get("read", {}), **snap.get("team", {})}.items():
-        out.append(f"[{mid}] wasn't checked against {', '.join(named.get(link, link) for link in links)}.")
+        line = f"[{mid}] wasn't checked against {', '.join(named.get(link, link) for link in links)}."
+        far = [link for link in links if link in outside]
+        if far:
+            one = len(far) == 1
+            line += (f" {' and '.join(far)} {'is' if one else 'are'} outside the project's folder "
+                     f"({shown_folder(root)}), so Mnemolith never reads {'it' if one else 'them'}: save the memory "
+                     f"again with files inside the folder.")
+        out.append(line)
     return out
 
 
@@ -1454,6 +1552,10 @@ def _check_staleness(project: Optional[str], root: Optional[Path], snap: dict) -
             changed, upgrade, as_git = [], {}, set()
             for link, saved in entries:
                 now = current.get(link)
+                if outside_link(link, root):  # never looked at, not even to split it: couldn't check, said so
+                    snap["read"].setdefault(mid, []).append(link)
+                    snap["why"][link] = OTHER_ERROR
+                    continue
                 path, name = team.split_link(root, link)
                 if name and now not in (saved, CHANGING, NOT_DOWNLOADED, UNREADABLE) and team.as_before(path, saved):
                     if link not in old_parts:
