@@ -1,6 +1,7 @@
 """Tests marked `engine` start real engines and take several seconds, so `python -m pytest tests` skips them.
 Run them with `python -m pytest tests -m engine` (the release checklist does)."""
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -51,39 +52,193 @@ class CouldntCheck(Exception):
     """The running processes couldn't be listed, so it's unknown whether an engine was left running."""
 
 
-def _argv(pid: int, command: str) -> list:
-    """The process's arguments: exact from /proc/<pid>/cmdline where there is one (Linux), else `ps`'s command split
-    at white space (macOS), which can't tell an argument with a space in it from two. That only ever makes an engine
-    fail to match (a basetemp with a space in it), never makes another process match."""
+class CouldntIdentify(CouldntCheck):
+    """A process was listed, but where its --dir ends can't be told (macOS `ps`, a space in the folder)."""
+
+
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _proc_argv(pid: int):
+    """The process's arguments exactly, from /proc/<pid>/cmdline (Linux), or None where there is no such file (macOS:
+    `ps` gives one string, and an argument with a space in it can't be told from two)."""
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
         if raw:
             return raw.rstrip(b"\0").decode("utf-8", "replace").split("\0")
     except OSError:
         pass
-    return command.split()
+    return None
+
+
+def _split_windows(cmd: str) -> list:
+    """A Windows command line split into arguments by CommandLineToArgvW's rules, in plain Python so it runs (and is
+    tested) on any OS: the program is up to the closing quote if it starts with one, else up to the first space or
+    tab, with no escapes. After it, spaces and tabs separate arguments unless inside quotes; 2n backslashes before a
+    quote make n backslashes and the quote opens or closes quoting; 2n+1 make n backslashes and a literal quote;
+    backslashes not before a quote are literal; inside quotes, a doubled quote is one literal quote."""
+    s, n, i = cmd, len(cmd), 0
+    argv = []
+    while i < n and s[i] in " \t":
+        i += 1
+    if i < n:
+        if s[i] == '"':
+            j = s.find('"', i + 1)
+            j = n if j < 0 else j
+            argv.append(s[i + 1:j])
+            i = j + 1
+        else:
+            j = i
+            while j < n and s[j] not in " \t":
+                j += 1
+            argv.append(s[i:j])
+            i = j
+    while True:
+        while i < n and s[i] in " \t":
+            i += 1
+        if i >= n:
+            return argv
+        arg, quoted = [], False
+        while i < n:
+            c = s[i]
+            if c == "\\":
+                k = i
+                while k < n and s[k] == "\\":
+                    k += 1
+                count = k - i
+                if k < n and s[k] == '"':
+                    arg.append("\\" * (count // 2))
+                    if count % 2:
+                        arg.append('"')
+                        k += 1
+                else:
+                    arg.append("\\" * count)
+                i = k
+            elif c == '"':
+                if quoted and s[i + 1:i + 2] == '"':
+                    arg.append('"')
+                    i += 2
+                else:
+                    quoted = not quoted
+                    i += 1
+            elif c in " \t" and not quoted:
+                break
+            else:
+                arg.append(c)
+                i += 1
+        argv.append("".join(arg))
+
+
+def _last_name(path: str) -> str:
+    """The file name of a path written with / or \\ (a Windows command line seen from any OS)."""
+    return re.split(r"[\\/]", path)[-1]
 
 
 def _engine_dir(argv: list):
     """The --dir of a Mnemolith engine's arguments: the program is java, run with `-jar <...>/mnemolith-engine.jar`,
     and `--dir <folder>` is one of its arguments. None for any other process, whatever its command line mentions."""
-    if not argv or Path(argv[0]).name.lower() not in ("java", "java.exe"):
+    if not argv or _last_name(argv[0]).lower() not in ("java", "java.exe"):
         return None
     try:
         jar = argv[argv.index("-jar") + 1]
         folder = argv[argv.index("--dir", argv.index("-jar")) + 1]
     except (ValueError, IndexError):
         return None
-    return Path(folder) if Path(jar).name == "mnemolith-engine.jar" else None
+    return Path(folder) if _last_name(jar) == "mnemolith-engine.jar" else None
+
+
+def _under(folder, base) -> bool:
+    return base in Path(folder).resolve().parents
+
+
+def _ps_engine_dir(pid: int, command: str, base):
+    """The --dir of an engine seen only as `ps`'s one-string command (macOS), where the arguments can't be split
+    exactly. Same rule as _engine_dir, read from the string: the program (up to the first ` -`) is java, the text
+    after the first ` -jar ` up to `mnemolith-engine.jar` is the jar's path, and the --dir value runs to the next
+    ` --` or the end. None for any other process. A --dir value with a space in it can't be told from a folder
+    followed by another word, so then: if no reading of it (the whole value, or any cut at a space) is under `base`,
+    it's not this run's, and None; otherwise CouldntCheck, which fails the run. Someone's own engine in
+    ~/.mnemolith, or another pytest run's, never reaches that."""
+    head, sep, rest = command.partition(" -jar ")
+    if not sep or _last_name(head.split(" -", 1)[0].strip()).lower() not in ("java", "java.exe"):
+        return None
+    jar = "mnemolith-engine.jar"
+    at = rest.find(jar)
+    if at < 0 or " -" in rest[:at] or (rest[:at] and rest[:at][-1] not in "/\\"):
+        return None
+    after = rest[at + len(jar):]
+    if after and after[0] != " ":
+        return None
+    _, found, value = (after + " ").partition(" --dir ")
+    if not found:
+        return None
+    value = value.split(" --", 1)[0].strip()
+    if not value:
+        return None
+    if " " not in value:
+        return Path(value)
+    cuts = [value] + [value[:i] for i, c in enumerate(value) if c == " " and value[:i]]
+    if any(_under(c, base) for c in cuts):
+        raise CouldntIdentify(f"pid {pid} runs mnemolith-engine.jar with --dir {value!r}, which has a space in it, and "
+                           f"`ps` doesn't say where an argument ends, so it can't be told whether that folder is "
+                           f"inside {base}")
+    return None
+
+
+_PS_SCRIPT = ("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+              "$p = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and "
+              "$_.CommandLine.Contains('mnemolith-engine.jar') } | Select-Object ProcessId, CommandLine); "
+              "if ($p.Count -gt 0) { ConvertTo-Json -InputObject $p -Compress }")
+
+
+def _windows_processes() -> list:
+    """(pid, command line) of every Windows process whose command line mentions mnemolith-engine.jar, from PowerShell
+    (Get-CimInstance Win32_Process, as JSON). Raises CouldntCheck when PowerShell can't be run, times out, fails, or
+    its answer isn't the JSON expected: that's never taken for "none"."""
+    import json
+    import subprocess
+    run = None
+    for exe in ("powershell", "pwsh"):  # Windows PowerShell, else PowerShell 7
+        try:
+            run = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", _PS_SCRIPT], capture_output=True,
+                                 stdin=subprocess.DEVNULL, timeout=60)
+            break
+        except FileNotFoundError:
+            continue
+        except (OSError, subprocess.SubprocessError) as e:
+            raise CouldntCheck(f"PowerShell couldn't be run ({e})")
+    if run is None:
+        raise CouldntCheck("PowerShell couldn't be run (neither `powershell` nor `pwsh` was found)")
+    out = run.stdout.decode("utf-8-sig", "replace") if isinstance(run.stdout, bytes) else (run.stdout or "")
+    if run.returncode != 0:
+        err = run.stderr.decode("utf-8", "replace") if isinstance(run.stderr, bytes) else (run.stderr or "")
+        raise CouldntCheck(f"PowerShell failed (exit {run.returncode}): {err.strip()[:200]}")
+    if not out.strip():
+        return []  # PowerShell ran and printed nothing: no process mentions the jar
+    try:
+        data = json.loads(out)
+        data = [data] if isinstance(data, dict) else data  # one process comes as an object, several as a list
+        return [(int(item["ProcessId"]), item["CommandLine"]) for item in data if item["CommandLine"]]
+    except (ValueError, TypeError, KeyError) as e:
+        raise CouldntCheck(f"PowerShell's process list couldn't be read ({type(e).__name__}: {e}): {out[:200]!r}")
 
 
 def _engines_under(base) -> list:
     """(pid, its --dir) of every Mnemolith engine process (java -jar .../mnemolith-engine.jar) whose --dir is inside
     the folder `base`, compared as resolved paths. Nothing else ever matches: not your own engine (its --dir is in
     ~/.mnemolith), not another pytest run's (its own basetemp), not a process that only mentions them.
-    Raises CouldntCheck when `ps` can't be run, times out or fails: that's never taken for "none"."""
+    Raises CouldntCheck when the process list can't be had (`ps`, or PowerShell on Windows) or, on macOS, when an
+    engine's arguments can't be split exactly and its --dir might be inside `base`: never taken for "none"."""
     import subprocess
     base = Path(base).resolve()
+    if _is_windows():
+        found = []
+        for pid, command in _windows_processes():
+            folder = _engine_dir(_split_windows(command))
+            if folder is not None and _under(folder, base):
+                found.append((pid, str(folder)))
+        return found
     try:
         ps = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,command="], capture_output=True, text=True, timeout=10,
                             encoding="utf-8", errors="replace")
@@ -96,15 +251,43 @@ def _engines_under(base) -> list:
         pid, _, command = line.strip().partition(" ")
         if not pid.isdigit() or "mnemolith-engine.jar" not in command:
             continue
-        folder = _engine_dir(_argv(int(pid), command))
-        if folder is not None and base in folder.resolve().parents:
+        argv = _proc_argv(int(pid))
+        folder = _engine_dir(argv) if argv is not None else _ps_engine_dir(int(pid), command, base)
+        if folder is not None and _under(folder, base):
             found.append((int(pid), str(folder)))
     return found
 
 
+def _stop_windows(pid: int) -> bool:
+    """Stops one leaked engine by its PID with `taskkill /PID <pid> /F` (TerminateProcess; no /T, so nothing but that
+    process). Liveness is a fresh PowerShell listing, never os.kill: on Windows signal 0 is CTRL_C_EVENT and 1 is
+    CTRL_BREAK_EVENT (console events), so os.kill(pid, 0) sends a Ctrl+C event instead of probing; any signal other
+    than those calls TerminateProcess."""
+    import subprocess
+    import time
+
+    def alive():
+        try:
+            return any(p == pid for p, _ in _windows_processes())
+        except CouldntCheck:
+            return True  # can't tell, so don't claim it's gone
+    try:
+        subprocess.run(["taskkill", "/PID", str(int(pid)), "/F"], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass  # whether it worked is the liveness check's to say
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if not alive():
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def _stop(pid: int) -> bool:
-    """Stops one leaked engine by its PID: SIGTERM, then SIGKILL after 10 seconds. True once it's gone; False if it is
-    still running 5 seconds after SIGKILL."""
+    """Stops one leaked engine by its PID: SIGTERM, then SIGKILL after 10 seconds (on Windows: `taskkill /F`). True
+    once it's gone; False if it is still running 5 seconds after SIGKILL (10 on Windows)."""
+    if _is_windows():
+        return _stop_windows(pid)
     import signal
     import time
 
@@ -137,10 +320,16 @@ def _leak_report(base, grace: float = 5.0) -> list:
     are named. CouldntCheck goes on."""
     import time
     deadline = time.time() + grace
-    leaked = _engines_under(base)
-    while leaked and time.time() < deadline:
+    while True:
+        try:
+            leaked, unclear = _engines_under(base), None
+        except CouldntIdentify as e:  # an engine that is still exiting may be what it can't identify: retry in the grace
+            leaked, unclear = [], e
+        if (not leaked and unclear is None) or time.time() >= deadline:
+            break
         time.sleep(0.2)
-        leaked = _engines_under(base)
+    if unclear is not None:
+        raise unclear
     if not leaked:
         return []
     lines = [f"LEAKED ENGINES: {len(leaked)} engine(s) started by this run were still running after it ended:"]
@@ -150,7 +339,9 @@ def _leak_report(base, grace: float = 5.0) -> list:
         if not _stop(pid):
             survivors.append(pid)
     if survivors:
-        lines.append(f"Still running after SIGKILL: {', '.join(map(str, survivors))}. Stop them by hand.")
+        # on Windows "gone" is only ever claimed after a listing without the PID, so a failed listing lands here too
+        still = "Still running, or couldn't be checked, after taskkill /F" if _is_windows() else "Still running after SIGKILL"
+        lines.append(f"{still}: {', '.join(map(str, survivors))}. Stop them by hand.")
     else:
         lines.append("They are stopped now.")
     lines.append("Find the test that started them and make it stop its engine.")
@@ -166,15 +357,13 @@ def pytest_sessionfinish(session, exitstatus):
     if base is None:
         return  # no test ran, so none started an engine
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-    if sys.platform == "win32":
-        if reporter:
-            reporter.write_line("Leaked-engine check skipped: it reads command lines with `ps`, which Windows lacks.")
-        return
     try:
         lines = _leak_report(base)
     except CouldntCheck as e:
+        how = ("`Get-CimInstance Win32_Process | Where-Object CommandLine -like '*mnemolith-engine.jar*'` in PowerShell"
+               if _is_windows() else "`ps -A -ww -o pid=,command= | grep mnemolith-engine.jar`")
         lines = [f"LEAKED-ENGINE CHECK FAILED: {e}. It's unknown whether a test left an engine running; check with "
-                 f"`ps -A -ww -o pid=,command= | grep mnemolith-engine.jar` for --dir under {base}."]
+                 f"{how} for --dir under {base}."]
     if not lines:
         return
     if reporter:
