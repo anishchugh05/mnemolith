@@ -188,7 +188,12 @@
                 beta. Developers can use the command line instead (see below).
               </p>
               <h2 class="install-step-title">What you need</h2>
-                <p>A Mac with Apple silicon, on macOS 14 or newer. Or 64-bit Windows: the extension&#8217;s install, recall, section links, dashboard and staleness were tested by hand on Windows 11 with the previous beta (0.5.0b2).</p>
+                <p>
+                  A Mac with Apple silicon, on macOS 14 or newer. Or 64-bit Windows. Installing the extension as an
+                  update over the previous beta, recall (memories carried over from the previous beta), adding
+                  memories, the dashboard, and staleness were tested by hand on Windows 11 with this beta (0.5.0b3).
+                  Section links were tested by hand on Windows 11 with the previous beta (0.5.0b2) only.
+                </p>
                 <p>Claude Desktop, signed in to your Claude account.</p>
                 <p>An internet connection the first time it starts.</p>
               <p>
@@ -309,13 +314,19 @@
                 </p>
                 <p><strong>The first download is big</strong> (about 250 MB on a Mac; Windows not measured).</p>
                 <p>
-                  <strong>Windows is only partly tested.</strong> Installing the extension, recall, section links, the
-                  dashboard and staleness were tested by hand on Windows 11 with the previous beta (0.5.0b2). Not yet
-                  tried on Windows: this beta&#8217;s fix to the folder picker (Add project &rsaquo; Choose a
-                  folder&hellip; in the dashboard), which is built to open in front of the browser; if it still stays
-                  behind, look for it on the taskbar, or cancel it and paste the folder&#8217;s location. Also not yet
-                  tried there: Mnemolith&#8217;s check of whether Claude Code is connected, and whether it
-                  notices that the extension is installed.
+                  <strong>Windows is only partly tested.</strong> Installing the extension as an update over the
+                  previous beta, recall (memories carried over from the previous beta), adding memories, the
+                  dashboard, and staleness were tested by hand on Windows 11 with this beta (0.5.0b3).
+                  Section links were tested by hand on Windows 11 with the previous beta (0.5.0b2) only.
+                  On Windows 11 with this beta, the folder picker (Add project &rsaquo; Choose a folder&hellip; in
+                  the dashboard) can still open behind the browser. Switch to it with Alt+Tab, or paste the
+                  folder&#8217;s path in the dashboard instead. Mnemolith&#8217;s check of whether Claude Code is
+                  connected and whether it notices that the extension is installed have yet to be tried on Windows.
+                </p>
+                <p>
+                  <strong>Updating or uninstalling the extension can fail on Windows.</strong> The error
+                  &ldquo;EBUSY: resource busy or locked&rdquo; can appear for the extension&#8217;s folder.
+                  Restart Windows, then update or uninstall before using Claude. Seen on Windows 11 with 0.5.0b3.
                 </p>
                 <p>
                   <strong>Word, Excel and PDF have limits.</strong> A scanned PDF page with no text can&#8217;t be
@@ -326,8 +337,10 @@
                   your AI tool.
                 </p>
                 <p>
-                  <strong>Online-only files on a Mac can be downloaded.</strong> Files that iCloud or OneDrive keep
-                  online only are read when Mnemolith checks them, which can download them.
+                  <strong>Online-only files.</strong> On a Mac, files that iCloud or OneDrive keep online only are
+                  read when Mnemolith checks them, which can download them.
+                  On Windows, a OneDrive file set to &ldquo;Free up space&rdquo; shows as &ldquo;not downloaded&rdquo;
+                  (tested with 0.5.0b3).
                 </p>
                 <p>
                   For developers: the beta is on PyPI only, not on the MCP Registry, which stays on 0.4.5 until 0.5.0.
@@ -355,9 +368,11 @@
               <summary>Leaving the beta</summary>
               <p>
                 <strong>The extension:</strong> remove it in Claude Desktop&#8217;s Extensions settings (the menu names
-                may differ from version to version). Your memories stay in <code>.mnemolith</code> in your home
-                folder unless you delete it. That folder also holds the search model and, if one was downloaded, the private
-                copy of Java.
+                may differ from version to version). On Windows, if removal fails with &ldquo;EBUSY: resource busy
+                or locked&rdquo;, restart Windows and uninstall before using Claude (see
+                <a href="#limits">Known limits</a>). Your memories stay in <code>.mnemolith</code> in your home
+                folder unless you delete it. That folder also holds the search model and, if one was downloaded,
+                the private copy of Java.
               </p>
               <p><strong>The command line, back to 0.4.5:</strong></p>
               <div class="code-block">
