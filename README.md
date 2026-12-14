@@ -578,10 +578,16 @@ What's coming next, roughly in order. Ideas and pushback are welcome in
   repos.
 - **`mnemolith.md` kept up to date** after each merge, so nobody runs `mnemolith team sync` by hand.
 
-**Then: memory for any folder (early 2027)**
-- Memories for folders that aren't code, tied to PDFs, Word files and spreadsheets, and flagged when those change,
-  so people who aren't developers can use it too.
-- Later, a desktop app that installs like any other app, with no terminal needed.
+**In beta now: memory for any folder (0.5)**
+- In the public beta (0.5.0b3), you can link a memory to a whole Word file, Excel workbook or PDF, or to a Word
+  section, an Excel sheet or a PDF page that has text. When the linked file or part changes, the memory is flagged.
+  See [the beta page](https://mnemolith.dev/beta.html) for known limits.
+  Version 0.5.0 is planned for early January 2027. Until then, the stable version is 0.4.5.
+  Things can change before 0.5.0.
+- The beta includes a Claude Desktop extension for Apple silicon Macs (macOS 14 or newer) and 64-bit Windows.
+  It installs without a terminal, and its memory is for the folder you pick when you install it.
+  Developers can use the command-line install, which works for any folder.
+- Later, a stand-alone desktop app that installs like any other app.
 
 **Always:** the local version stays free and open source.
 
