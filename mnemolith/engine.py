@@ -1,4 +1,5 @@
 """Finding Java, and starting, stopping and checking the Java engine in the background."""
+import hashlib
 import os
 import platform
 import re
@@ -6,9 +7,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -330,13 +332,60 @@ def _log_tail(lines: int = 15) -> str:
 _fingerprint = None
 
 
+def _file_fingerprint(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+
 def jar_fingerprint() -> str:
     """Identifies this version of the engine file, so a running engine from an older version can be spotted."""
     global _fingerprint
     if _fingerprint is None:
-        import hashlib
-        _fingerprint = hashlib.sha256(JAR.read_bytes()).hexdigest()[:16] if JAR.is_file() else ""
+        _fingerprint = _file_fingerprint(JAR) if JAR.is_file() else ""
     return _fingerprint
+
+
+def _remove_jar_temps(folder: Path) -> None:
+    with suppress(OSError):
+        for temp in folder.glob("*.tmp"):
+            with suppress(OSError):
+                temp.unlink(missing_ok=True)
+
+
+def _jar_to_run() -> Path:
+    """Copy the jar into the engine home so Java can run outside the installation folder."""
+    try:
+        fingerprint = jar_fingerprint()
+        if not fingerprint:
+            return JAR
+        copy = config.HOME / "engine" / fingerprint / JAR.name
+        with suppress(OSError):
+            if _file_fingerprint(copy) == fingerprint:
+                return copy
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        _remove_jar_temps(copy.parent)
+        with JAR.open("rb") as source:
+            temp = tempfile.NamedTemporaryFile(dir=copy.parent, suffix=".tmp", delete=False)
+            try:
+                with temp:
+                    shutil.copyfileobj(source, temp)
+                os.replace(temp.name, copy)
+            finally:
+                with suppress(OSError):
+                    os.unlink(temp.name)
+        return copy
+    except OSError:
+        return JAR
+
+
+def _remove_old_jar_copies(fingerprint: str) -> None:
+    with suppress(OSError):
+        for folder in (config.HOME / "engine").iterdir():
+            if folder.name == fingerprint or not re.fullmatch(r"[0-9a-f]{16}", folder.name) or folder.is_symlink():
+                continue
+            _remove_jar_temps(folder)
+            with suppress(OSError):  # Windows may still have a jar open.
+                (folder / JAR.name).unlink(missing_ok=True)
+                folder.rmdir()
 
 
 # The version rule, for when two installs of different versions share one engine (say a command-line install and
@@ -509,7 +558,7 @@ def start(wait: float = 60, explicit: bool = False) -> str:
         java = _java_or_download()
         note = _migrate_old_data()
         config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        command = [java, "-Xmx1g", "-jar", str(JAR),
+        command = [java, "-Xmx1g", "-jar", str(_jar_to_run()),
                    "--port", str(config.PORT), "--bind", "127.0.0.1",
                    "--dir", str(config.DATA_DIR), "--appendonly", "yes",
                    # every memory write reaches the disk before it's acknowledged; memory writes are rare,
@@ -536,6 +585,7 @@ def start(wait: float = 60, explicit: bool = False) -> str:
             state = probe()
             if state == "ours":
                 config.STAMP_FILE.write_text(stamp(), encoding="utf-8")
+                _remove_old_jar_copies(jar_fingerprint())
                 started = (f"Engine {'updated and restarted' if upgraded else 'started'} on {config.HOST}:{config.PORT} "
                            f"(data in {config.DATA_DIR}).")
                 if from_older and _note_upgrade():
