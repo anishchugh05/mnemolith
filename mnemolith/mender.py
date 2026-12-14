@@ -256,6 +256,17 @@ def _same_contents_in_folder(root: Path, path: str, blob: str) -> Optional[str]:
 TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
 TOKEN_CHARS = re.compile(r"[A-Za-z0-9_.\-]")
 VERSION = re.compile(r"\d+(?:\.\d+)+")
+# A contraction's ending ("couldn't", "wasn’t", "we're", "I'll"): with it, it's one word, so a swap never takes or
+# changes a piece of it. A possessive "'s" isn't one ("Postgres's" still swaps "Postgres"), nor a prefixed quoted
+# string (f'hello', r'old/dir').
+CONTRACTION = r"['’](?i:t|re|ve|ll|d|m)(?!['’A-Za-z])"  # any case: "don't", "DON'T", "Don’t"
+SWAP_WORD = re.compile(TOKEN.pattern + r"(?:" + CONTRACTION + r")*")
+CONTRACTION_AT = re.compile(r"(?<=[A-Za-z])" + CONTRACTION)
+# A number used as a value: an optional sign ("-" or "+") and then an optional "v", before either hex (0x1F) or
+# digits with optional dotted parts (1.2.3) and an optional exponent (1e6, 2.5e-3), then either a unit of 1-3
+# letters or a percent sign (30s, 512MB, 10%), or "-", "+" or "." parts (0.5.0-beta.1)
+NUMBER = re.compile(r"[-+]?v?(?:0[xX][0-9A-Fa-f]+"
+                    r"|\d+(?:\.\d+)*(?:[eE][-+]?\d+)?(?:[A-Za-z]{1,3}|%|(?:[-+.][0-9A-Za-z]+)+)?)")
 COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--|;|<!--|%)")
 # Names people write with particular capitals, so "Postgres" -> "MySQL", not "Mysql"
 NAMES = {n.lower(): n for n in (
@@ -283,6 +294,10 @@ def _tokens(text: str) -> List[str]:
     return [t.rstrip(".-") for t in TOKEN.findall(text) if t.rstrip(".-")]
 
 
+def _swap_tokens(text: str) -> List[str]:
+    return [t.rstrip(".-") for t in SWAP_WORD.findall(text) if t.rstrip(".-")]
+
+
 def _key_words(text: str) -> set:
     """The words in a memory that a changed line would have to mention to be about it."""
     return {t.lower() for t in _tokens(text)
@@ -290,7 +305,9 @@ def _key_words(text: str) -> set:
 
 
 def _word_re(word: str) -> re.Pattern:
-    return re.compile(r"(?<![A-Za-z0-9_])" + re.escape(word) + r"(?![A-Za-z0-9_])", re.IGNORECASE)
+    # never inside a contraction: "couldn" isn't a word in "couldn't", nor "t"
+    return re.compile(r"(?<![A-Za-z0-9_])(?<![A-Za-z]['’])" + re.escape(word)
+                      + r"(?![A-Za-z0-9_])(?!" + CONTRACTION + ")", re.IGNORECASE)
 
 
 def _styled(new: str, found: str) -> str:
@@ -306,16 +323,18 @@ def _styled(new: str, found: str) -> str:
 
 def _changed_span(old: str, new: str) -> Tuple[str, str]:
     """The part of a line that changed, widened to whole words: "image: postgres:16" vs "image: mysql:8"
-    -> ("postgres:16", "mysql:8")."""
+    -> ("postgres:16", "mysql:8"). A contraction is one word ("couldn't" -> "wasn't")."""
+    def in_word(k):
+        return TOKEN_CHARS.match(old[k]) or CONTRACTION_AT.match(old, k)
     i = 0
     while i < min(len(old), len(new)) and old[i] == new[i]:
         i += 1
-    while i > 0 and TOKEN_CHARS.match(old[i - 1]):
+    while i > 0 and in_word(i - 1):
         i -= 1
     j = 0
     while j < min(len(old), len(new)) - i and old[len(old) - 1 - j] == new[len(new) - 1 - j]:
         j += 1
-    while j > 0 and TOKEN_CHARS.match(old[len(old) - j]):
+    while j > 0 and in_word(len(old) - j):
         j -= 1
     return old[i:len(old) - j].strip(), new[i:len(new) - j].strip()
 
@@ -367,18 +386,21 @@ def _line_swaps(old_line: str, new_line: str, old_around: str = "",
     ("checks and adapters" -> "checks, adapters and roles" doesn't make "adapters" -> "roles"), nor in the rest of
     the changed block (`old_around`, `new_around`: a line split in two keeps its words in the other half)."""
     out = []
-    new_words = {t.lower() for t in _tokens(new_line + "\n" + new_around)}
-    old_words = {t.lower() for t in _tokens(old_line + "\n" + old_around)}
+    new_all, old_all = new_line + "\n" + new_around, old_line + "\n" + old_around
+    new_words = {t.lower() for t in _tokens(new_all) + _swap_tokens(new_all)}
+    old_words = {t.lower() for t in _tokens(old_all) + _swap_tokens(old_all)}
     o, n = _changed_span(old_line, new_line)
-    ot, nt = _tokens(o), _tokens(n)
+    ot, nt = _swap_tokens(o), _swap_tokens(n)
     if o and n and o != n and not _word_re(o).search(n) and not (ot and all(t.lower() in new_words for t in ot)):
         out.append((o, n))
-    pairs = []
+    pairs, contraction = [], False
     sm = difflib.SequenceMatcher(None, [t.lower() for t in ot], [t.lower() for t in nt], autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op == "replace" and i2 - i1 == j2 - j1:
             for a, b in zip(ot[i1:i2], nt[j1:j2]):
-                if a.lower() != b.lower() and a.lower() not in new_words and b.lower() not in old_words:
+                if CONTRACTION_AT.search(a) or CONTRACTION_AT.search(b):
+                    contraction = True  # a contraction is prose, never a value: only the whole span may swap it
+                elif a.lower() != b.lower() and a.lower() not in new_words and b.lower() not in old_words:
                     pairs.append((a, b))
     renames = [(a, b) for a, b in pairs
                if _code_rename(a, b, old_line, new_line) or _code_line(a, b, old_line, new_line)]
@@ -388,8 +410,38 @@ def _line_swaps(old_line: str, new_line: str, old_around: str = "",
             renamed = _identifier_re(a).sub(lambda m: b, renamed)
         if renamed != new_line:
             return [], True  # renamed and changed more: no draft (Anish, 2026-12-07)
+    if any(_number_to_word(a, b) for a, b in pairs) or (
+            any(NUMBER.fullmatch(t) for t in ot) and not any(c.isdigit() for c in n)):
+        # a number used as a value became a word: no swap from this line at all, not even the whole value.
+        # "postgres:16" -> "mysql:latest" with postgres -> mysql would make "MySQL 16", and with the whole value
+        # alone "mysql:latest. Postgres is our DB." (b4, retries 2 and 3)
+        return [], False
+    if contraction:
+        pairs = []  # nor its neighbours: (doesn't, never) refused with (retry, retries) kept made "doesn't retries"
+    if len(o.split()) > 1 or len(n.split()) > 1:
+        # a reworded span: a name in it isn't the changed value ("The folder Mnemolith keeps ..." -> "The folder
+        # Claude keeps ..." isn't Mnemolith -> Claude). The whole value ("postgres:16" -> "mysql:8") still swaps.
+        # Then none of the span's words swap: "| Postgres | 16 |" -> "| MySQL | 8 |" without the name would make
+        # "Postgres, version 8", half a change.
+        if any((a, b) not in renames and (_name_like(a) or _name_like(b)) for a, b in pairs):
+            pairs = []
     out += [p for p in pairs if p not in out]
     return out, False
+
+
+def _name_like(token: str) -> bool:
+    """A known name (NAMES), or a word the line writes with a capital ("Mnemolith", "Claude")."""
+    return token.lower() in NAMES or token[:1].isupper()
+
+
+def _number_to_word(old: str, new: str) -> bool:
+    """A number used as a value (NUMBER) that became something with no digit: "17380" -> "port", "16" -> "latest"."""
+    return NUMBER.fullmatch(old) is not None and not any(c.isdigit() for c in new)
+
+
+def _lone_contraction(side: str) -> bool:
+    """One word, and a contraction ("doesn't", "wasn’t")."""
+    return len(side.split()) == 1 and CONTRACTION_AT.search(side) is not None
 
 
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -459,6 +511,10 @@ def _usable_swap(old: str, new: str) -> bool:
         return False
     if _common_swap(old, new):
         return False
+    if _number_to_word(old, new):
+        return False  # a number used as a value became a name ("17380" -> "port"): the memory's number may still hold
+    if _lone_contraction(old) or _lone_contraction(new):
+        return False  # "doesn't" -> "does" alone flips every "doesn't" in the memory: prose, never a value
     if (set(new) & CODE_PUNCT) - set(old):
         return False  # brings in code punctuation: "name" -> "name, is_markdown(file)" is code, not a value
     return len(old) >= 2
@@ -482,7 +538,7 @@ def apply_swaps(text: str, swaps: List[Tuple[str, str]], code=()) -> Tuple[str, 
     ("path@<git blob hash>", "a.py#product@1a2b3c4d5e6f") is never changed."""
     used = []
     for old, new in swaps:
-        if not _usable_swap(old, new):
+        if not _usable_swap(old, new) or _example_side(text, old):
             continue
         hit = []
         if (old, new) in code or _code_rename(old, new):
@@ -505,6 +561,20 @@ def apply_swaps(text: str, swaps: List[Tuple[str, str]], code=()) -> Tuple[str, 
         if hit:
             used.append((old, new))
     return text, used
+
+
+ARROW = re.compile(r"\s*(?:→|->)\s*")
+
+
+def _example_side(text: str, value: str) -> bool:
+    """Whether the memory writes `value` as one side of an "A → B" or "A -> B" pair: an example of a change
+    ("0.5.0b1 → 0.5.0-beta.1"), not a value that holds now, so it's never swapped."""
+    word = _word_re(value)
+    for m in ARROW.finditer(text):
+        sides = text[:m.start()].split()[-1:] + text[m.end():].split()[:1]
+        if any(word.search(side) for side in sides):
+            return True
+    return False
 
 
 # Link and fingerprint text in a memory: path@<hash>, path#part@<hash>, path@c1-<hex>, path@missing
@@ -617,9 +687,12 @@ def draft_with_rules(memory: dict, root: Path) -> Optional[dict]:
             files.append(moved + part)
             evidence.append({"kind": "file", "label": f"{path} moved to {moved}", "detail": ""})
             before = new_text
-            new_text, used = apply_swaps(new_text, [(path, moved)] + (
-                [(Path(path).name, Path(moved).name)] if Path(path).name != Path(moved).name else []))
+            moves = [(path, moved)] + (
+                [(Path(path).name, Path(moved).name)] if Path(path).name != Path(moved).name else [])
+            new_text, used = apply_swaps(new_text, moves)
             swaps_used += used
+            # the old path is one side of an "A → B" example, so it wasn't swapped and the text still names it
+            undecided |= any(_example_side(before, old) for old, _ in moves)
             touched |= new_text != before
             if _binary_changed(root, moved, saved):
                 return None  # moved and changed, and not text: needs judgment (change_evidence says so)
@@ -718,6 +791,9 @@ def _compare(old_body: str, new_body: str, text: str, key_words: set, path: str)
             related = True
             evidence.append({"kind": "diff", "label": path, "detail": f"{sign} {line.strip()}"})
     new_text, used = apply_swaps(text, swaps, code)
+    # a changed value the memory gives as an example ("0.5.0b1 → 0.5.0-beta.1"): whether the rest still holds is a
+    # judgment, so no rules draft at all (b4, 2026-12-13)
+    unsure |= any(_usable_swap(a, b) and _example_side(text, a) for a, b in swaps)
     unexplained_value = False
     for o, n in value_lines:
         new_text, value_used = _apply_value_swap(new_text, o, n)
@@ -752,7 +828,7 @@ def _apply_value_swap(text: str, old_line: str, new_line: str) -> Tuple[str, Lis
     line_words = _key_words(old_line) | _key_words(new_line)
     for a, b in swaps_for(old_line, new_line):
         a, b = a.lower(), b.lower()
-        if not _usable_swap(a, b):
+        if not _usable_swap(a, b) or _example_side(text, a):
             continue
         old_re, new_re = _word_re(a), _word_re(b)
         parts = _sentences(text)
@@ -844,7 +920,8 @@ def _draft(memory: dict, kind: str, text: str, reason: str, files: List[str], ro
 # rules draft from an older version (one without it is version 1) is then drafted again once, even if its files
 # didn't change. Drafts from AI tools and dismissed ones are never redone for it.
 # 2: no swap from a line that only added something, no code renames in prose, link text left alone (2026-12-07).
-RULES_VERSION = 2
+# 3: no swap of a piece of a word, a number to a word, a name out of a reworded span, or an example pair's side (b4).
+RULES_VERSION = 3
 
 
 def _old_rules(draft: dict) -> bool:
