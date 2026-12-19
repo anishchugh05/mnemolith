@@ -3095,16 +3095,132 @@ body {
   }
 }
 
-/* Six menu items on a phone: keep each on one line, and let the row scroll on the narrowest screens. */
+/* Seven menu items on a phone. Each link stays on one line. Without the script the links wrap onto a second
+   row, so none is cut off. With it, site.js adds a "Get the beta" button and a Menu button (only when it reads
+   --nav-menu here, so an old cached site.css never meets them) and the links open below as a list. */
+:root {
+  --nav-menu: 1;
+}
 .masthead nav a {
   white-space: nowrap;
 }
-@media (max-width: 440px) {
+.nav-beta,
+.nav-menu {
+  display: none;
+}
+/* Up to 700px, because the seven links don't fit in one row below about 694px. The header's two-row grid is set
+   here too, as the 600px blocks above only reach 600px. */
+@media (max-width: 700px) {
+  .masthead {
+    height: auto;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 10px 20px;
+    padding-top: 20px;
+  }
+  .masthead .theme {
+    grid-column: 2;
+    grid-row: 1;
+  }
   .masthead nav {
-    gap: 10px;
-    font-size: 13px;
-    overflow-x: auto;
-    scrollbar-width: none;
+    grid-column: 1/-1;
+    grid-row: 2;
+    width: 100%;
+    margin: 0;
+    font-size: 14px;
+    padding-block: 2px 10px;
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 0 18px;
+  }
+  .masthead.has-nav-menu {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    column-gap: 6px;
+    padding-bottom: 12px;
+  }
+  .masthead.has-nav-menu .brand {
+    gap: 8px;
+  }
+  .masthead.has-nav-menu .brand-mark {
+    flex-shrink: 0;
+  }
+  .masthead.has-nav-menu .nav-beta,
+  .masthead.has-nav-menu .nav-menu {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    grid-row: 1;
+    min-height: 44px;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+  .masthead.has-nav-menu .nav-beta {
+    grid-column: 2;
+    padding: 0 12px;
+  }
+  .masthead.has-nav-menu .nav-menu {
+    grid-column: 3;
+    padding: 0 11px;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .masthead.has-nav-menu .nav-menu[aria-expanded="true"] {
+    background: var(--accent-soft);
+  }
+  .masthead.has-nav-menu .theme {
+    grid-column: 4;
+  }
+  .masthead.has-nav-menu nav {
+    display: none;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 0;
+    padding-block: 6px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 0;
+    font-size: 16px;
+  }
+  .masthead.has-nav-menu.nav-open nav {
+    display: flex;
+  }
+  .masthead.has-nav-menu nav a {
+    min-height: 48px;
+    padding-left: 14px;
+  }
+  .masthead.has-nav-menu nav a + a {
+    border-top: 1px solid var(--line);
+  }
+  .masthead.has-nav-menu nav a:focus-visible {
+    outline-offset: -2px;
+  }
+  /* The current page keeps its mark: a short bar at the left instead of the underline. */
+  .masthead.has-nav-menu nav a::after {
+    top: 12px;
+    bottom: 12px;
+    right: auto;
+    width: 3px;
+    height: auto;
+    border-radius: 2px;
+  }
+}
+/* Too narrow for the name as well: the mark stays, and the link keeps its "Mnemolith home" label. */
+@media (max-width: 384px) {
+  .masthead.has-nav-menu .brand {
+    font-size: 0;
+    min-width: 44px;
+    justify-self: start;
+    justify-content: center;
+    gap: 0;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .masthead.has-nav-menu .nav-menu:hover {
+    background: var(--accent-soft);
   }
 }
 
@@ -3227,5 +3343,80 @@ body {
   }
   .team-pr-diff {
     font-size: 12px;
+  }
+}
+
+/* Beta page: the download, systems and demo first; install steps and details follow in the same two columns. */
+.beta-actions {
+  flex-wrap: wrap;
+  gap: 12px 25px;
+  margin-top: 28px;
+}
+.beta-facts {
+  display: grid;
+  gap: 8px;
+  margin-top: 24px;
+}
+.beta-facts p {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--muted);
+  max-width: 44ch;
+}
+.beta-facts strong {
+  color: var(--ink);
+  font-weight: 550;
+}
+.beta-facts .beta-feedback {
+  margin-top: 4px;
+}
+.beta-feedback a {
+  color: var(--ink);
+  text-underline-offset: 3px;
+}
+.beta-demo {
+  margin: 0;
+  min-width: 0;
+  align-self: start;
+}
+.beta-demo .demo-caption {
+  max-width: 62ch;
+  padding-bottom: 0;
+}
+.page-beta .beta-follow {
+  padding-top: 0;
+}
+.page-beta .install-intro h2 {
+  font-size: 28px;
+  line-height: 1.2;
+}
+.page-beta .other-ways h3 {
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.other-ways.beta-flush {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.beta-step-note > div {
+  grid-column: 2;
+}
+.install-page .beta-step-note {
+  margin-bottom: 0;
+}
+@media (max-width: 860px) {
+  .page-beta .install-intro h2 {
+    font-size: 24px;
+  }
+}
+@media (max-width: 600px) {
+  .beta-actions {
+    margin-top: 22px;
+  }
+  .beta-facts {
+    margin-top: 20px;
   }
 }
