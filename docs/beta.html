@@ -21,7 +21,7 @@
           document.documentElement.dataset.theme = t;
       } catch (e) {}
     </script>
-    <link href="assets/site.css?v=14" rel="stylesheet" />
+    <link href="assets/site.css?v=15" rel="stylesheet" />
     <link
       as="font"
       crossorigin=""
@@ -153,69 +153,71 @@
       </header>
     </div>
     <main id="main" tabindex="-1">
-      <section aria-labelledby="beta-title" class="section install-section install-page" id="beta">
+      <section aria-labelledby="beta-title" class="section install-section install-page beta-lead" id="beta">
         <div class="wrap install-grid">
           <div class="install-intro">
             <h1 id="beta-title">Try the Mnemolith beta for Claude Desktop.</h1>
             <p>Give Claude a memory for your work, and know when it goes out of date.</p>
             <div class="install-version">Beta: 0.5.0b4, a pre-release</div>
+            <div class="hero-actions beta-actions" id="download">
+              <a class="button" href="https://github.com/anishchugh05/mnemolith/releases/download/v0.5.0b4/mnemolith-0.5.0b4.mcpb" download>Download the extension (0.5.0b4)<svg aria-hidden="true" fill="none" height="14" viewBox="0 0 13 14" width="13"><path d="M6.5 1v11m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.5"></path></svg></a>
+              <a class="text-link" href="https://github.com/anishchugh05/mnemolith/releases/tag/v0.5.0b4">Release page on GitHub</a>
+            </div>
+            <div class="beta-facts">
+              <p><strong>Mac:</strong> Apple silicon, macOS 14 or newer.</p>
+              <p>
+                <strong>Windows:</strong> 64-bit, in testing. Partly tested by hand on Windows 11 with 0.5.0b3;
+                0.5.0b4 hasn&#8217;t been tried on Windows yet.
+              </p>
+              <p class="beta-feedback"><a class="text-link" href="#contact">Send feedback</a></p>
+            </div>
             <p class="setup-note">
               This is a beta, for trying 0.5 before it is final. The stable version is 0.4.5, and it is what
               <a href="install.html">the install page</a> gives you. Things can change before 0.5.0.
             </p>
           </div>
+          <figure class="beta-demo">
+            <div class="dashboard-window">
+              <div class="dashboard-window-bar">
+                <span>Mnemolith demo</span><span>34 seconds, no sound</span>
+              </div>
+              <video
+                class="demo-video"
+                src="assets/mnemolith-demo.mp4"
+                poster="assets/mnemolith-demo-poster.jpg"
+                width="1920"
+                height="1080"
+                muted
+                playsinline
+                controls
+                preload="none"
+                aria-label="Demo: Claude Code saves a memory that the database is Postgres. After docker-compose.yml switches to MySQL, Mnemolith flags the memory, the user records that the database is now MySQL, and a new Claude session answers MySQL."
+              ></video>
+            </div>
+            <figcaption class="demo-caption">
+              Recorded in Claude Code. A memory is saved and linked to a file, the file changes, the memory is
+              flagged, and you say what&#8217;s true now.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+      <section aria-labelledby="beta-install-title" class="section install-section install-page beta-follow" id="install-steps">
+        <div class="wrap install-grid">
+          <div class="install-intro">
+            <h2 id="beta-install-title">Install</h2>
+          </div>
           <div class="install-content">
-            <div class="other-ways" style="margin-top: 0; padding-top: 0; border-top: 0">
-              <h2 class="install-step-title">What it does</h2>
-              <p>
-                Mnemolith gives Claude a memory for your work. When you tell Claude something worth keeping, like a
-                decision or how something works, Claude saves it, and in later chats it looks it up instead of asking
-                you again. With the extension, the memory is for the folder you pick when you install it. With the
-                command-line install (below), it works for any folder.
-              </p>
-              <p>
-                A memory can be linked to the files it is about, and to one part of a file: a Word section, an Excel
-                sheet, or a PDF page that has text. When a linked file (or part) changes, the memory is flagged as
-                maybe out of date, and Claude is told so.
-              </p>
-              <p>
-                You can see and fix your memories in a dashboard in your browser. With the extension, ask Claude to
-                open your Mnemolith dashboard.
-              </p>
-              <h2 class="install-step-title">Who it is for</h2>
-              <p>
-                People who use Claude Desktop, want it to remember their work across chats, and are fine trying a
-                beta. Developers can use the command line instead (see below).
-              </p>
-              <h2 class="install-step-title">What you need</h2>
-                <p>
-                  A Mac with Apple silicon, on macOS 14 or newer. Or 64-bit Windows. Installing the extension as an
-                  update over 0.5.0b2, recall (memories carried over from 0.5.0b2), adding
-                  memories, the dashboard, and staleness were tested by hand on Windows 11 with 0.5.0b3.
-                  Section links were tested by hand on Windows 11 with 0.5.0b2 only.
-                  0.5.0b4 hasn&#8217;t been tried on Windows yet.
-                </p>
-                <p>Claude Desktop, signed in to your Claude account.</p>
-                <p>An internet connection the first time it starts.</p>
-              <p>
-                Intel Macs and Linux are not covered by the extension. On Linux you can use the command-line install.
-              </p>
-            </div>
-            <div class="hero-actions" style="margin: 28px 0 24px; flex-wrap: wrap">
-              <a class="button" href="https://github.com/anishchugh05/mnemolith/releases/download/v0.5.0b4/mnemolith-0.5.0b4.mcpb" download>Download the extension (0.5.0b4)<svg aria-hidden="true" fill="none" height="14" viewBox="0 0 13 14" width="13"><path d="M6.5 1v11m-4-4 4 4 4-4" stroke="currentColor" stroke-width="1.5"></path></svg></a>
-              <a class="text-link" href="https://github.com/anishchugh05/mnemolith/releases/tag/v0.5.0b4">Release page on GitHub</a>
-            </div>
             <div class="install-step">
               <span aria-hidden="true" class="step-number">1</span>
               <div>
-                <h2 class="install-step-title">Download</h2>
+                <h3 class="install-step-title">Download</h3>
                 <p>Download <code>mnemolith-0.5.0b4.mcpb</code> with the button above.</p>
               </div>
             </div>
             <div class="install-step">
               <span aria-hidden="true" class="step-number">2</span>
               <div>
-                <h2 class="install-step-title">Install it in Claude Desktop</h2>
+                <h3 class="install-step-title">Install it in Claude Desktop</h3>
                 <p>
                   <strong>On a Mac:</strong> make sure you are signed in to Claude Desktop, then double-click the
                   downloaded file. Or in Claude Desktop go to Settings &rsaquo; Extensions &rsaquo; Advanced settings
@@ -231,17 +233,16 @@
             <div class="install-step">
               <span aria-hidden="true" class="step-number">3</span>
               <div>
-                <h2 class="install-step-title">Pick your folder</h2>
+                <h3 class="install-step-title">Pick your folder</h3>
                 <p>
                   Claude Desktop asks which folder Mnemolith should remember things for. Pick the one you usually
                   work in.
                 </p>
               </div>
             </div>
-            <div class="install-step">
-              <span aria-hidden="true" class="step-number">4</span>
+            <div class="install-step beta-step-note">
               <div>
-                <h2 class="install-step-title">The first start</h2>
+                <h3 class="install-step-title">The first start</h3>
                 <p>
                   The first time, it needs an internet connection. On a Mac we measured about 250 MB downloaded and
                   about 700 MB of disk space used. Windows has not been measured yet. The first memory you save can
@@ -249,8 +250,53 @@
                 </p>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
+      <section aria-labelledby="beta-details-title" class="section install-section install-page beta-follow" id="details">
+        <div class="wrap install-grid">
+          <div class="install-intro">
+            <h2 id="beta-details-title">The details</h2>
+          </div>
+          <div class="install-content">
+            <div class="other-ways beta-flush">
+              <h3 class="install-step-title">What it does</h3>
+              <p>
+                Mnemolith gives Claude a memory for your work. When you tell Claude something worth keeping, like a
+                decision or how something works, Claude saves it, and in later chats it looks it up instead of asking
+                you again. With the extension, the memory is for the folder you pick when you install it. With the
+                command-line install (below), it works for any folder.
+              </p>
+              <p>
+                A memory can be linked to the files it is about, and to one part of a file: a Word section, an Excel
+                sheet, or a PDF page that has text. When a linked file (or part) changes, the memory is flagged as
+                maybe out of date, and Claude is told so.
+              </p>
+              <p>
+                You can see and fix your memories in a dashboard in your browser. With the extension, ask Claude to
+                open your Mnemolith dashboard.
+              </p>
+              <h3 class="install-step-title">Who it is for</h3>
+              <p>
+                People who use Claude Desktop, want it to remember their work across chats, and are fine trying a
+                beta. Developers can use the command line instead (see below).
+              </p>
+              <h3 class="install-step-title">What you need</h3>
+                <p>
+                  A Mac with Apple silicon, on macOS 14 or newer. Or 64-bit Windows. Installing the extension as an
+                  update over 0.5.0b2, recall (memories carried over from 0.5.0b2), adding
+                  memories, the dashboard, and staleness were tested by hand on Windows 11 with 0.5.0b3.
+                  Section links were tested by hand on Windows 11 with 0.5.0b2 only.
+                  0.5.0b4 hasn&#8217;t been tried on Windows yet.
+                </p>
+                <p>Claude Desktop, signed in to your Claude account.</p>
+                <p>An internet connection the first time it starts.</p>
+              <p>
+                Intel Macs and Linux are not covered by the extension. On Linux you can use the command-line install.
+              </p>
+            </div>
             <div class="other-ways">
-              <h2 class="install-step-title">A tip</h2>
+              <h3 class="install-step-title">A tip</h3>
               <p>
                 If you use Claude&#8217;s own memory, add this to your Claude preferences so it checks Mnemolith first:
               </p>
@@ -454,6 +500,6 @@
       id="copy-status"
       role="status"
     ></div>
-    <script defer="" src="assets/site.js?v=11"></script>
+    <script defer="" src="assets/site.js?v=12"></script>
   </body>
 </html>

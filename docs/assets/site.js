@@ -44,6 +44,55 @@
   systemTheme.addEventListener("change", syncThemeButton);
   syncThemeButton();
 
+  // Phones: the links fold behind a Menu button and "Get the beta" is the header's main action. Both are
+  // built from the nav already in the page, and only when this site.css is loaded (it sets --nav-menu), so a
+  // cached old stylesheet never shows them unstyled. Without them the links wrap onto two rows.
+  const masthead = document.querySelector(".masthead");
+  const mainNav = masthead && masthead.querySelector("nav");
+  if (
+    mainNav &&
+    getComputedStyle(document.documentElement)
+      .getPropertyValue("--nav-menu")
+      .trim() === "1"
+  ) {
+    if (!mainNav.id) mainNav.id = "main-nav";
+    const beta = document.createElement("a");
+    beta.className = "button nav-beta";
+    beta.href = "beta.html#download";
+    beta.textContent = "Get the beta";
+    const menu = document.createElement("button");
+    menu.type = "button";
+    menu.className = "nav-menu";
+    menu.setAttribute("aria-controls", mainNav.id);
+    menu.setAttribute("aria-expanded", "false");
+    menu.textContent = "Menu";
+    const setOpen = (open) => {
+      masthead.classList.toggle("nav-open", open);
+      menu.setAttribute("aria-expanded", String(open));
+    };
+    menu.addEventListener("click", () =>
+      setOpen(menu.getAttribute("aria-expanded") !== "true"),
+    );
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !masthead.classList.contains("nav-open"))
+        return;
+      const focusWasInHeader =
+        masthead.contains(document.activeElement) ||
+        document.activeElement === document.body;
+      setOpen(false);
+      if (focusWasInHeader) menu.focus();
+    });
+    mainNav.addEventListener("click", (event) => {
+      if (event.target.closest("a")) setOpen(false);
+    });
+    // Wider than a phone, the nav shows as a row again and the menu starts closed next time.
+    matchMedia("(max-width: 700px)").addEventListener("change", () =>
+      setOpen(false),
+    );
+    mainNav.before(beta, menu);
+    masthead.classList.add("has-nav-menu");
+  }
+
   // Native document navigation, with a short arrival transition on pointer clicks only.
   // Nothing waits for animation; links, history, and no-JS navigation remain native.
   const motions = new Map();
