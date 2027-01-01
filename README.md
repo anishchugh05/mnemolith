@@ -579,7 +579,7 @@ What's coming next, roughly in order. Ideas and pushback are welcome in
 - **`mnemolith.md` kept up to date** after each merge, so nobody runs `mnemolith team sync` by hand.
 
 **In beta now: memory for any folder (0.5)**
-- In the public beta (0.5.0rc1, a release candidate), you can link a memory to a whole Word file, Excel workbook or PDF,
+- In the public beta (0.5.0rc2, a release candidate), you can link a memory to a whole Word file, Excel workbook or PDF,
   or to a Word section, an Excel sheet or a PDF page that has text. When the linked file or part changes, the memory is
   flagged.
   See [the beta page](https://mnemolith.dev/beta.html) for known limits.
