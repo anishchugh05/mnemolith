@@ -1,3 +1,3 @@
 """Mnemolith: shared memory for AI coding tools that stays true to your code."""
 
-__version__ = "0.5.0rc1"
+__version__ = "0.5.0rc2"
