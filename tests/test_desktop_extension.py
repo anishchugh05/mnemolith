@@ -192,17 +192,35 @@ def bump(repo: Path, *args: str) -> subprocess.CompletedProcess:
                           text=True, encoding="utf-8", cwd=repo)
 
 
+def another_pre_release(version: str) -> str:
+    """A pre-release the extension isn't on: the next rc of the same release, or rc1 of the next patch after a
+    stable one (so the old version is never a prefix of the new one)."""
+    base, kind, number = re.match(r"^(\d+\.\d+\.\d+)(?:(a|b|rc)(\d+))?$", version).groups()
+    if kind is None:
+        major, minor, patch = base.split(".")
+        return f"{major}.{minor}.{int(patch) + 1}rc1"
+    return f"{base}rc{int(number) + 1}" if kind == "rc" else f"{base}rc1"
+
+
+def test_another_pre_release_is_never_the_version_it_starts_from():
+    for version in ("0.5.0b4", "0.5.0a2", "0.5.0rc1", "0.5.0rc9", "0.5.0", "1.2.9"):
+        new = another_pre_release(version)
+        assert new != version and bump_version.VERSION.match(new) and bump_version.semver(new).count("-rc.") == 1
+
+
 def test_the_extension_bump_moves_the_pin_and_the_manifest_and_takes_a_pre_release(tmp_path):
     repo = scratch_repo(tmp_path)
     old = extension_version()  # the extension may lag the package, so start from what it says
+    target = another_pre_release(old)  # never what the extension already is, or the bump has nothing to do
     before = {p: (repo / p).read_text(encoding="utf-8") for p in ("pyproject.toml", "desktop-extension/.python-version")}
-    done = bump(repo, "0.5.0rc1", "--extension")
+    done = bump(repo, target, "--extension")
     assert done.returncode == 0, done.stdout + done.stderr
     assert "uv lock" in done.stdout and "desktop-extension/" in done.stdout
     ext = (repo / "desktop-extension/pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.5.0rc1"' in ext and '"mnemolith==0.5.0rc1"' in ext and old not in ext
+    assert f'version = "{target}"' in ext and f'"mnemolith=={target}"' in ext
+    assert f'version = "{old}"' not in ext and f'"mnemolith=={old}"' not in ext
     m = json.loads((repo / "desktop-extension/manifest.json").read_text(encoding="utf-8"))
-    assert m["version"] == "0.5.0-rc.1"
+    assert m["version"] == bump_version.semver(target)
     assert {p: (repo / p).read_text(encoding="utf-8") for p in before} == before  # the package and the Python pin stay
     # the same manifest otherwise: only the version line changed
     original = (EXTENSION / "manifest.json").read_text(encoding="utf-8").splitlines()
@@ -211,7 +229,7 @@ def test_the_extension_bump_moves_the_pin_and_the_manifest_and_takes_a_pre_relea
         f'  "version": "{bump_version.semver(old)}",')]
     # and the build sees the new pin; only the lock, which needs PyPI, is still behind
     shutil.copy(EXTENSION / "uv.lock", repo / "desktop-extension/uv.lock")
-    found = build_mcpb.disagreements("0.5.0rc1", repo / "desktop-extension")
+    found = build_mcpb.disagreements(target, repo / "desktop-extension")
     assert len(found) == 1 and "uv lock" in found[0]
 
 

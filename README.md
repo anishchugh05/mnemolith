@@ -255,10 +255,10 @@ memories as project instructions, so review new ones in `mnemolith ui` the way y
 If `mnemolith` isn't found after installing, run `uv tool update-shell` and open a new terminal. Port 7380 taken?
 Set `MNEMOLITH_PORT` and run `setup` again. To uninstall: `mnemolith uninstall`, then `uv tool uninstall mnemolith`.
 
-### Claude Desktop extension (beta)
+### Claude Desktop extension, release candidate (beta)
 
 If you only use Claude Desktop, you can install Mnemolith as a Claude Desktop extension instead, without a terminal.
-Download `mnemolith-0.5.0b4.mcpb` from the [GitHub release](https://github.com/anishchugh05/mnemolith/releases)
+Download `mnemolith-0.5.0rc1.mcpb` from the [GitHub release](https://github.com/anishchugh05/mnemolith/releases)
 and install it in Claude Desktop. You need to be signed in to Claude.
 
 - **On a Mac:** double-click the downloaded file, or in Claude Desktop go to Settings › Extensions › Advanced
