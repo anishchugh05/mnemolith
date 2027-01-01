@@ -1163,7 +1163,7 @@ def main(argv=None) -> None:
     p.add_argument("id", nargs="?", help="with revert: the memory a fix saved (e.g. m7)")
     p.set_defaults(func=cmd_mender)
     sub.add_parser("mend", help="draft fixes for this project's stale memories now (Mender)").set_defaults(func=cmd_mend)
-    sub.add_parser("check", help="retire memories whose linked files changed").set_defaults(
+    sub.add_parser("check", help="mark memories outdated when their linked files change").set_defaults(
         func=lambda a: _tool_output("check_stale"))
     p = sub.add_parser("add", help="add a repo so the dashboard can check its files (default: this folder)")
     p.add_argument("path", nargs="?", default=".")

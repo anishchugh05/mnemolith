@@ -152,9 +152,12 @@ def _pick_folder() -> Optional[str]:
         # PowerShell writes in the console's code page unless told otherwise; the path is read back as UTF-8. With no
         # console (started windowless) setting it can fail: the try keeps the picker working, and a name that then
         # doesn't read as UTF-8 is refused below rather than guessed.
-        # A dialog with no owner opens behind the browser. Its owner here is an invisible, off-screen window that is
-        # always on top and has a taskbar button (so the dashboard's "check your taskbar" is true); it's disposed
-        # however the dialog ends. Only the chosen path is written.
+        # The dialog's owner here is an invisible, off-screen window that is always on top and is set to show in the
+        # taskbar (ShowInTaskbar), for the dashboard's "check the taskbar or press Alt+Tab"; it's disposed however
+        # the dialog ends. That doesn't make the dialog open in front: in a hand test on Windows 11 with 0.5.0b4 it
+        # still opened behind other windows, and Alt+Tab found it. The likely cause (not confirmed) is that Windows
+        # limits which process may take the foreground, and a background process isn't one. Only the chosen path
+        # is written.
         ps = ("try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; "
               "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
               "$d.Description = 'Choose a project folder to add to Mnemolith'; "

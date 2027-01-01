@@ -245,7 +245,7 @@ pickFolder(button, line, input).then((got) => process.stdout.write(JSON.stringif
 
 
 @pytest.mark.skipif(node is None, reason="needs node")
-@pytest.mark.parametrize("platform, where", [("Windows", "check your taskbar."),
+@pytest.mark.parametrize("platform, where", [("Windows", "check the taskbar or press Alt+Tab."),
                                              ("Darwin", "look for a new window, or press Command-Tab."),
                                              ("Linux", "look for a new window."), (None, "look for a new window.")])
 def test_while_the_picker_is_open_the_page_says_where_to_look(platform, where):

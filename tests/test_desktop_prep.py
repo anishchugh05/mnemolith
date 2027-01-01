@@ -479,6 +479,9 @@ SAMPLES = {
     "none_match": ("shop", 5),
     "old_connection_also": (),
     "no_current_memories": ("shop", 2),
+    # added for the b4 Windows fixes (tests/test_b4_windows.py): the extension names its folder once a session
+    # (the repository case: the chosen folder is inside a git repository; the other case is in test_b4_windows.py)
+    "extension_folder": ("the folder “code” in your home folder", "the folder “code/notes” in your home folder"),
     # added for the false-deleted fix (tests/test_false_deleted.py): a project's recorded folder that's gone
     "project_folder_unchecked": ("beta-test", "/work/beta-test", "the folder “beta-test” in your home folder", True, 4),
     "project_folder_not_confirmed": ("m7", "beta-test", "/work/beta-test", "the folder “beta-test” in your home folder",
@@ -591,6 +594,10 @@ TERMINAL = {
     "old_connection_also": "Claude Desktop also has an older, separate Mnemolith connection (the \"mnemolith\" entry "
                            "in claude_desktop_config.json), so Claude may see two memory stores. Remove it in "
                            "`mnemolith ui`: Settings → AI tools → Claude Desktop → Remove the older connection.",
+    "extension_folder": "Tell the user once, in passing, that Mnemolith keeps memories for the folder “code” in "
+                        "your home folder, the repository that the folder “code/notes” in your home folder is in; "
+                        "the folder “code/notes” in your home folder is “Your work folder” in the Mnemolith "
+                        "extension's settings in Claude Desktop (MNEMOLITH_REPO) and can be changed there.",
     "no_memories_yet": "No current memories match this: project shop has no memories yet.",
     "none_match": "None of this project's 5 memories match this.",
     "no_current_memories": "No current memories match this: project shop has no current memories, only 2 older "

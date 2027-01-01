@@ -909,7 +909,7 @@ async function addRepo(path, button) {
 // The folder window opens on this computer, and can open behind the browser. While it's open, `line` says where to
 // look. Closed without a folder, or unable to open, the line says so and the cursor goes to `input` for a typed path.
 const pickerOpenText = (platform) => "A folder window opened. If you don’t see it, " +
-  (platform === "Windows" ? "check your taskbar." : platform === "Darwin" ? "look for a new window, or press Command-Tab."
+  (platform === "Windows" ? "check the taskbar or press Alt+Tab." : platform === "Darwin" ? "look for a new window, or press Command-Tab."
     : "look for a new window.");
 const PICKER_CANCELLED = "No folder was chosen. You can type or paste the folder’s location instead.";
 

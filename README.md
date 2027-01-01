@@ -107,8 +107,12 @@ Saved as m1.
         ... someone edits docker-compose.yml ...
 
 > recall("database setup")
-These memories were just retired because files they depend on changed. If one is still true,
-call confirm_memory; if it's wrong, save the corrected fact with remember:
+Project demo (folder ~/demo)
+        ... the current memories that match ...
+
+These memories were just marked outdated because files they depend on changed. If one is still true,
+call confirm_memory; if it's wrong, save the corrected fact with remember (explain_memory <id> shows
+one whole):
 [m1] "The database runs Postgres via docker compose" is now marked outdated: docker-compose.yml changed.
 
 > confirm_memory("m1")        # still true, so re-link it to the new version of the file
