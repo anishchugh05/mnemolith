@@ -37,8 +37,8 @@ INSTRUCTIONS = (
     "project, before answering from your own memory.\n"
     "- When the user asks you to remember, save, or note something, or you learn something durable that a future "
     "session would need (a convention, a setup gotcha, a decision and its reason), call remember. Pass files= with "
-    "the files the fact depends on, so it's retired automatically when they change. Don't save what recall already "
-    "showed you.\n"
+    "the files the fact depends on, so it's marked outdated automatically when they change. Don't save what recall "
+    "already showed you.\n"
     "- If a memory turns out to be wrong, call mark_outdated. If a new fact makes an old one untrue, save it with "
     "remember(..., replaces=\"<old id>\") in one call."
 )
@@ -320,6 +320,26 @@ def _old_entry_note() -> str:
         return ""
     _OLD_ENTRY_CHECKED = True
     return hints.old_connection_also() if there else ""
+
+
+_FOLDER_TOLD = False  # the extension's server names its folder on the first recall of a session
+
+
+def _folder_note() -> str:
+    """For the extension's own server (MNEMOLITH_EXTENSION=1): on the first recall of a session, the line naming
+    the folder it keeps memories for, else "". That is repo_root(), the folder where_from names: the extension's
+    folder setting (MNEMOLITH_REPO), or the top of the git repository that folder is in, and then the line says
+    so. Elsewhere the folder is the one the tool was opened in. A folder that's gone or can't be read never gets
+    here: recall answers with _folder_problem instead, and this is said on a later recall."""
+    global _FOLDER_TOLD
+    value = config.repo_override()
+    if _FOLDER_TOLD or not config.from_extension() or not value:
+        return ""
+    _FOLDER_TOLD = True
+    root, chosen = repo_root(), Path(value).expanduser()
+    if root.resolve() == chosen.resolve():
+        return hints.extension_folder(shown_folder(root))
+    return hints.extension_folder(shown_folder(root), shown_folder(chosen))
 
 
 def git_top_of(folder: Path) -> Optional[Path]:
@@ -1757,6 +1777,59 @@ def status_reason(memory_id: str) -> str:
 FILE_CHANGE = "since this was saved"  # how check_staleness phrases a file-change reason
 TEAM_MOVED = "moved to team memory"  # team.MOVED: why a personal memory was retired when it was shared
 
+WAITING_LIMIT = 10  # how many waiting memories check_stale and recall name; the rest are counted
+
+
+def outdated_waiting(project: str) -> List[tuple]:
+    """This project's memories marked outdated because a file they depend on changed, by any check (this
+    session's, the dashboard's, another tool's), and not confirmed, replaced or retired since: [(id, text, reason,
+    when it was marked)]. check_staleness only looks at current memories and returns the ones it marked itself, so
+    a memory another check marked first is found here, never taken for up to date."""
+    out = []
+    for mid, _status, _files, text in run("MEM.LIST", project, "STATUS", "stale"):
+        r = run("MEM.WHY", mid) or []
+        history = dict(zip(r[0::2], r[1::2])).get("history", [])
+        last = next(((t, details) for t, event, details in reversed(history) if "->" in event), None)
+        if last and last[1].endswith(FILE_CHANGE):  # not one someone retired on purpose
+            out.append((mid, text, last[1], last[0]))
+    return out
+
+
+def _waiting_lines(waiting: List[tuple], root: Path) -> List[str]:
+    """check_stale's line for each memory outdated_waiting found (at most WAITING_LIMIT, then a count), worded like
+    the line for one that goes outdated now."""
+    from . import team
+    lines = [f"[{mid}] \"{_shown(text)}\" was marked outdated earlier: {team.shown_reason(reason, root)}."
+             for mid, text, reason, _when in waiting[:WAITING_LIMIT]]
+    if len(waiting) > WAITING_LIMIT:
+        lines.append(f"(and {len(waiting) - WAITING_LIMIT} more)")
+    return lines
+
+
+def _split_waiting(project: str, just: List[str]) -> List[tuple]:
+    """outdated_waiting without the memories in `just` (check_staleness's lines: the caller names those itself)."""
+    ids = {line.split("]", 1)[0].lstrip("[") for line in just}
+    return [w for w in outdated_waiting(project) if w[0] not in ids]
+
+
+def _waiting_notice(earlier: List[tuple]) -> str:
+    """recall's short line about the memories marked outdated earlier and still waiting, on every recall while one
+    waits (in Claude Desktop the server lives as long as the app, so "once" would leave every later chat silent):
+    how many, their ids (at most WAITING_LIMIT, then a count) and what to do. check_stale and list_stale give each
+    one's text and what changed."""
+    ids = ", ".join(mid for mid, _t, _r, _w in earlier[:WAITING_LIMIT])
+    if len(earlier) > WAITING_LIMIT:
+        ids += f" and {len(earlier) - WAITING_LIMIT} more"
+    one = len(earlier) == 1
+    head = (f"{len(earlier)} {'memory' if one else 'memories'} of this project {'is' if one else 'are'} marked "
+            f"outdated and waiting for a decision, because files {'it depends' if one else 'they depend'} on "
+            f"changed: {ids}.")
+    if MENDER_ON:
+        return head + " Mender drafts fixes for the user to approve: call list_stale to see what changed, and " \
+                      "propose_fix for any without a draft."
+    return head + " check_stale shows what changed. If one is still true, call confirm_memory; if it's wrong, save " \
+                  "the corrected fact with remember(..., replaces=\"<id>\")."
+
 
 def add_memory(project: str, fact: str, linked_files: str = "", source: str = "",
                vector: Optional[List[str]] = None, replaces: str = "") -> tuple:
@@ -2214,6 +2287,21 @@ def recall(query: str, limit: int = 5) -> str:
     basics = _setup_memories(project_name(), shown)
     if basics:
         lines += ["", "How to build and test this project (comes with every recall):"] + basics
+    try:  # marked outdated by an earlier check (the dashboard's, another session's): named on every recall
+        earlier = _split_waiting(project_name(), stale)
+        waiting_note = _waiting_notice(earlier) if earlier else ""
+    except (EngineDown, redis.ConnectionError, redis.TimeoutError):
+        # the engine couldn't be reached or didn't answer in time (run() raises EngineDown when it can't start it,
+        # and its retry passes on redis-py's own errors): recall still answers, and says this wasn't looked up
+        waiting_note = ("Couldn't look up which memories were marked outdated earlier and are waiting for a "
+                        "decision: call check_stale.")
+    except Exception as e:  # anything else is a bug: logged on stderr, and recall answers without the notice
+        import sys
+        import traceback
+        print(f"Mnemolith couldn't list the memories already marked outdated: {type(e).__name__}: {e}",
+              file=sys.stderr, flush=True)  # stderr: stdout carries the MCP protocol
+        traceback.print_exc(file=sys.stderr)
+        waiting_note = ""
     just_stale = {line.split("]", 1)[0] for line in stale}
     history = [h for h in past_versions(project_name(), vector, 3, [(mid, text) for mid, _s, text in hits])
                if h.split("]", 1)[0] not in just_stale]
@@ -2224,17 +2312,19 @@ def recall(query: str, limit: int = 5) -> str:
     brief_stale = [_brief_stale(line) for line in stale]
     if stale and MENDER_ON:
         _refresh_drafts()
-        lines += ["", "These memories were just retired because files they depend on changed. Mender drafts fixes "
-                      "for the user to approve: call list_stale to see what changed, and propose_fix for any without "
-                      "a draft:"] + brief_stale
+        lines += ["", "These memories were just marked outdated because files they depend on changed. Mender drafts "
+                      "fixes for the user to approve: call list_stale to see what changed, and propose_fix for any "
+                      "without a draft:"] + brief_stale
     if MENDER_ON:
         waiting = _waiting_fixes()
         if waiting:
             lines += ["", hints.fixes_waiting(waiting)]
     if stale and not MENDER_ON:
-        lines += ["", "These memories were just retired because files they depend on changed. If one is still "
-                      "true, call confirm_memory; if it's wrong, save the corrected fact with remember "
+        lines += ["", "These memories were just marked outdated because files they depend on changed. If one is "
+                      "still true, call confirm_memory; if it's wrong, save the corrected fact with remember "
                       "(explain_memory <id> shows one whole):"] + brief_stale
+    if waiting_note:
+        lines += ["", waiting_note]
     unchecked = couldnt_check_note(snap=add_team_unread(snap))  # the folder, or some files (team ones too), couldn't
     if unchecked:
         lines += [""] + unchecked
@@ -2244,6 +2334,9 @@ def recall(query: str, limit: int = 5) -> str:
     old_entry = _old_entry_note()
     if old_entry:
         lines += ["", old_entry]
+    folder = _folder_note()
+    if folder:
+        lines += ["", folder]
     return "\n".join([where_from()] + lines)
 
 
@@ -2488,35 +2581,45 @@ def replace_memory(old_id: str, new_id: str) -> str:
 
 @mcp.tool()
 def check_stale() -> str:
-    """Check whether any memory's linked files have changed since it was saved, and retire those
-    memories. recall already does this automatically; call it directly after big changes."""
+    """Check whether any memory's linked files have changed since it was saved, and mark those
+    memories outdated. Also lists memories marked outdated earlier and still waiting for a decision.
+    recall already does this automatically; call it directly after big changes."""
     first = _folder_problem() or _starting()
     if first:
         return first
     snap = {}  # this call's own snapshot of what couldn't be checked (check_staleness)
     try:
         stale = check_staleness(report=snap)
+        # marked outdated by an earlier check (the dashboard's, another session's): never "up to date" while one waits
+        earlier = _split_waiting(project_name(), stale)
     except EngineDown as e:
         return store_down(e)
     unchecked = couldnt_check_note(snap=add_team_unread(snap))
     if snap.get("folder"):  # nothing was looked at, so nothing can be said to be up to date
         return "\n".join(unchecked)
+    if earlier:
+        earlier = [("These were" if stale else "No memory went outdated in this check, but these were") +
+                   " marked outdated earlier because files they depend on changed, and are still waiting for a "
+                   "decision:"] + _waiting_lines(earlier, snap.get("root") or repo_root())
+        if not MENDER_ON:
+            earlier.append("If one is still true, call confirm_memory; if it's wrong, save the corrected fact with "
+                           "remember(..., replaces=\"<id>\") (explain_memory <id> shows one whole).")
     note = not_downloaded_note(not_checked, couldnt_tell) + unchecked
-    if not stale:
+    if not stale and not earlier:
         if unchecked:  # never "up to date": some files weren't looked at (the notice says so first)
             return "\n".join(unchecked + not_downloaded_note(not_checked, couldnt_tell))
         return "\n".join(["All memories linked to files are still up to date."] + note)
     if MENDER_ON:
         _refresh_drafts()
-        return "\n".join(stale + note) + ("\nMender drafts fixes for these: call list_stale, then propose_fix for any "
-                                         "without a draft.")
-    return "\n".join(stale + note)
+        return "\n".join(stale + earlier + note) + ("\nMender drafts fixes for these: call list_stale, then propose_fix "
+                                                   "for any without a draft.")
+    return "\n".join(stale + earlier + note)
 
 
 @mcp.tool()
 def confirm_memory(memory_id: str) -> str:
-    """Mark a memory as still true (e.g. after it was retired because a linked file changed, but the
-    fact itself didn't). Re-links it to the current version of its files."""
+    """Mark a memory as still true (e.g. after it was marked outdated because a linked file changed,
+    but the fact itself didn't). Re-links it to the current version of its files."""
     if (starting := _starting(saving=True)):
         return starting
     down = root_for_save()  # never save into the wrong project because an earlier lookup failed

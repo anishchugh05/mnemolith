@@ -300,7 +300,7 @@ def api_projects(_q, _body) -> dict:
     for name, p in projects.items():
         p["fixes"] = mender.waiting(name) if on and p["counts"]["stale"] else 0
     order = sorted(projects.values(), key=lambda p: (-p["counts"]["stale"], p["name"].lower()))
-    # the folder picker opens on this computer: the page says where to look for it (the taskbar on Windows)
+    # the folder picker opens on this computer: the page says where to look for it (the taskbar or Alt+Tab on Windows)
     return {"projects": order, "version": __version__, "mender": on, "platform": platform.system()}
 
 

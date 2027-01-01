@@ -251,6 +251,8 @@ def history_engine(monkeypatch, old_files="x.pdf@h1", new_files="x.pdf#page-1@h2
                 raise RuntimeError("engine hiccup")
             data = {"m3": {"text": old_text, "files": old_files}, "m5": {"text": TEXT, "files": new_files}}[args[1]]
             return [x for kv in data.items() for x in kv]
+        if args[0] == "MEM.LIST" and args[2:] == ("STATUS", "stale"):
+            return []  # m3 is replaced and m5 current: none is marked outdated
         raise AssertionError(args)
     monkeypatch.setattr(server, "run", run)
     monkeypatch.setattr(server, "status_reason", lambda mid: reason)

@@ -278,7 +278,8 @@ def test_an_unfilled_placeholder_is_not_a_folder_problem(quiet, home, terminal, 
 def add(e: Engine, project: str, n: int):
     for i in range(n):
         mid = f"m{len(e.mems) + 1}"
-        e.mems[mid] = {"id": mid, "project": project, "text": f"fact {i}", "status": "active", "files": ""}
+        e.mems[mid] = {"id": mid, "project": project, "text": f"fact {i}", "status": "active", "files": "",
+                       "history": []}
 
 
 def test_an_empty_search_on_a_project_with_memories_says_how_many_didnt_match(quiet, folder, terminal):

@@ -230,6 +230,20 @@ def old_connection_also() -> str:
             "Settings → AI tools → Claude Desktop → Remove the older connection.")
 
 
+def extension_folder(shown: str, chosen: str = "") -> str:
+    """Said by the extension's own server on the first recall of a session (server._folder_note): the folder it
+    keeps memories for (`shown`, what recall's first line names), so a folder setting kept from an earlier install
+    is noticed. `chosen` is given only when the setting's folder is inside a git repository, whose top folder is
+    then `shown`."""
+    setting = ("“Your work folder” in the Mnemolith extension's settings in Claude Desktop" +
+               ("" if plain() else " (MNEMOLITH_REPO)"))
+    if not chosen:
+        return (f"Tell the user once, in passing, that Mnemolith keeps memories for {shown}, which is {setting} "
+                f"and can be changed there.")
+    return (f"Tell the user once, in passing, that Mnemolith keeps memories for {shown}, the repository that "
+            f"{chosen} is in; {chosen} is {setting} and can be changed there.")
+
+
 def no_current_memories(project: str, older: int) -> str:
     """recall found nothing; the project has no current memories, only `older` that aren't current any more: retired,
     replaced, or marked possibly outdated (every status MEM.LIST STATUS any counts besides active), so not "no
