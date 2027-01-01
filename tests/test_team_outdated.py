@@ -21,13 +21,14 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 
 from mnemolith import cli, config, hints, server, team, ui
 from test_couldnt_check import REASSURANCE, refuse_files, refuse_team_file
 from test_desktop_prep import says_no_command
-from test_false_deleted import PAGE, PROJECT, e, git_init, in_folder, real  # noqa: F401
+from test_false_deleted import PAGE, PROJECT, e, git_init, hashes_of, in_folder, real, snapshot  # noqa: F401
 
 ALL_CLEAR = "All memories linked to files are still up to date."
 TEXT = "Deploys go out on Fridays, says the team."
@@ -64,11 +65,23 @@ def mode(request, monkeypatch):
 
 
 @pytest.fixture
-def shared(e, real, monkeypatch):
+def shared(e, real, monkeypatch, request):
     """beta-test (four personal memories, see test_false_deleted.real) as a git repo whose team memory this person
-    uses, with one team memory linked to deploy.txt, a file no personal memory is linked to."""
+    uses, with one team memory linked to deploy.txt, a file no personal memory is linked to. With the parameter
+    "crlf", Windows simulated: notes.txt and sub/deep.txt have CRLF, and their memories were saved with the raw
+    bytes' hash before the folder became a git repo, which then has core.autocrlf true."""
+    crlf = getattr(request, "param", None) == "crlf"
+    if crlf:
+        monkeypatch.setattr(server, "AS_GIT_STORES", False)
+        (real / "notes.txt").write_bytes(b"Deploys go out on Fridays.\r\n")
+        (real / "sub" / "deep.txt").write_bytes(b"deep\r\n")
+        for mid, link in (("m3", "notes.txt"), ("m4", "sub/deep.txt")):
+            e.mems[mid]["files"] = server.link_files([link], real)
     (real / "deploy.txt").write_text("Fridays\n", encoding="utf-8")
     git_init(real)
+    if crlf:
+        subprocess.run(["git", "-C", str(real), "config", "core.autocrlf", "true"], check=True)
+        monkeypatch.setattr(server, "AS_GIT_STORES", True)
     monkeypatch.setattr(team, "_embeddings", lambda texts: [[0.0]] * len(texts), raising=False)
     team.init(real)
     mem = team.add(real, TEXT, ["deploy.txt"])
@@ -109,15 +122,60 @@ def says_team_changed(reply, mem, mode, mender=False):
     assert reply.index(HEADER[mode]) < reply.index(line_for(mem)) < reply.index(TODO[(mode, mender)])
 
 
+def no_personal_memory_moved(e, real, before):
+    """After a check with no personal memory's file changed (`before`: test_false_deleted.snapshot): on Mac and
+    Linux nothing changed at all. On Windows a check may re-save an unchanged CRLF file's raw-bytes hash as the
+    blob git stores (LF), so there each hash is the saved one or exactly the file's hash now; status and history
+    never move, and nothing says a memory went outdated. Returns the snapshot after."""
+    after = snapshot(e)
+    if not (sys.platform == "win32" or server.AS_GIT_STORES):
+        assert after == before  # no personal memory touched
+        return after
+    assert {m: (v[0], v[2]) for m, v in after.items()} == {m: (v[0], v[2]) for m, v in before.items()}
+    assert "stale" not in str([m["history"] for m in e.mems.values()])
+    for mid, (_, saved, _) in before.items():
+        was, got = hashes_of(saved), hashes_of(after[mid][1])
+        now = server.content_hashes(list(was), real)
+        assert all(got[k] in (was[k], now[k]) for k in was), (mid, was, got, now)
+    return after
+
+
 # (a) a changed file: named, no all-clear
 def test_a_team_memory_whose_file_changed_is_named_and_there_is_no_all_clear(e, real, shared, mode):
     change(real)
-    before = {mid: (m["status"], m["files"]) for mid, m in e.mems.items()}
+    before = snapshot(e)
     reply = server.check_stale()
     print(reply)
     says_team_changed(reply, shared, mode)
     assert reply.startswith(HEADER[mode])  # no personal memory went outdated: the team ones come first
-    assert {mid: (m["status"], m["files"]) for mid, m in e.mems.items()} == before  # no personal memory touched
+    no_personal_memory_moved(e, real, before)
+
+
+# the same on Windows, simulated on any machine: the two CRLF links are only re-hashed as git stores them
+@pytest.mark.parametrize("shared", ["crlf"], indirect=True)
+def test_on_windows_a_changed_team_memory_is_named_and_crlf_links_are_only_rehashed(e, real, shared, monkeypatch,
+                                                                                   mode):
+    change(real)
+    before = snapshot(e)
+    relinked = []
+
+    def run(*args):  # the in-memory engine keeps no history for MEM.FILES: its reason is kept here
+        if args[0] == "MEM.FILES":
+            relinked.append((args[1], args[-1]))
+        return e(*args)
+    monkeypatch.setattr(server, "run", run)
+    reply = server.check_stale()
+    print(reply)
+    says_team_changed(reply, shared, mode)
+    assert reply.startswith(HEADER[mode])
+    after = no_personal_memory_moved(e, real, before)
+    assert [v[0] for v in after.values()] == ["active"] * 4
+    for mid, link, lf in (("m3", "notes.txt", b"Deploys go out on Fridays.\n"), ("m4", "sub/deep.txt", b"deep\n")):
+        blob = subprocess.run(["git", "hash-object", "--stdin"], input=lf, capture_output=True,
+                              check=True).stdout.decode().strip()
+        assert hashes_of(before[mid][1])[link] != blob == hashes_of(after[mid][1])[link], (mid, before, after)
+    assert sorted(relinked) == [("m3", "notes.txt is now hashed as git stores it; unchanged"),
+                                ("m4", "sub/deep.txt is now hashed as git stores it; unchanged")]
 
 
 # (b) the file unchanged: the all-clear exactly as before
