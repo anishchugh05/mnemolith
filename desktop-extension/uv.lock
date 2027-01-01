@@ -367,7 +367,7 @@ wheels = [
 
 [[package]]
 name = "mnemolith"
-version = "0.5.0b4"
+version = "0.5.0rc1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastembed" },
@@ -375,21 +375,21 @@ dependencies = [
     { name = "pypdf" },
     { name = "redis" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e4/fe/1352e1fb581d217f91bc02f51ffb7627d8b8276bfc3ae003430f41a7649e/mnemolith-0.5.0b4.tar.gz", hash = "sha256:6a707097d6ea15a20542cebe8588c65596bc997f6258c55168df7f254208eff3", size = 443541, upload-time = "2026-12-14T21:24:40.76Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/b8/c4f0356bc1d8a822e0806c875a844f2724b3f9e4135d301bb5aa1928fea2/mnemolith-0.5.0rc1.tar.gz", hash = "sha256:769020435140f11bae94d6e07fae8f731e46321548c6fcc7794e6c09cf503724", size = 445702, upload-time = "2027-01-01T18:33:20.882Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/45/65/d3f3efbb14ffdf52b8fd09ee4ecb0fff6042e37d4e3ffe7c11871d7df814/mnemolith-0.5.0b4-py3-none-any.whl", hash = "sha256:d902a394cd69e7cfa85f635cdc1d042daba4829572e10b7aac86f29eb2f2dd77", size = 427844, upload-time = "2026-12-14T21:24:39.245Z" },
+    { url = "https://files.pythonhosted.org/packages/62/5e/3f294ddbd229cdfe336db014d546f371a83d8c3eba22bade0059824e2cc1/mnemolith-0.5.0rc1-py3-none-any.whl", hash = "sha256:e2b86eae62d4e7bc50e01775ada9f45525de044e216dde01571a1e9d41a52028", size = 430021, upload-time = "2027-01-01T18:33:19.705Z" },
 ]
 
 [[package]]
 name = "mnemolith-desktop-extension"
-version = "0.5.0b4"
+version = "0.5.0rc1"
 source = { virtual = "." }
 dependencies = [
     { name = "mnemolith" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mnemolith", specifier = "==0.5.0b4" }]
+requires-dist = [{ name = "mnemolith", specifier = "==0.5.0rc1" }]
 
 [[package]]
 name = "numpy"
