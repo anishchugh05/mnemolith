@@ -195,9 +195,25 @@ def cmd_mend(args) -> int:
     except EngineDown as e:
         print(store_down(e))
         return 1
-    if not stale:  # "Nothing to fix" only when every linked file was checked
+    shared = snap.get("team_changed") or {}  # team memories whose linked files changed (add_team_unread)
+    if not stale and not shared:  # "Nothing to fix" only when every linked file was checked
         print(mender.NOTHING_WAITING if unchecked else f"No stale memories in {project}. Nothing to fix.")
         return 0
+    if stale:
+        _mend_personal(stale, drafts)
+    if shared:
+        print(("\n" if stale else "") + "Team memories whose linked files changed since they were confirmed:")
+        for mid, found in shared.items():
+            what = ", ".join(w.replace("`", "") for w in found["changed"])
+            print(f"{mid}  \"{found['text']}\"\n       -> possibly outdated: {what}")
+        print("Check each, then `mnemolith team confirm <name>` if it's still true, `mnemolith team edit <name> "
+              "\"...\"` to reword it, or `mnemolith team retire <name>`; then review and commit the change.")
+    return 0
+
+
+def _mend_personal(stale, drafts) -> None:
+    """`mnemolith mend`'s list of the project's stale memories, with each one's draft."""
+    from . import mender
     ready = 0
     for mid, _status, _files, text in stale:
         d = drafts.get(mid)
@@ -210,7 +226,6 @@ def cmd_mend(args) -> int:
         else:
             print(f"{mid:>5}  \"{text}\"\n       -> no draft yet: ask your AI tool to fix the stale memories")
     print(f"\n{ready} of {len(stale)} drafted. Approve them in `mnemolith ui`; nothing changes until you do.")
-    return 0
 
 
 def cmd_start(args) -> int:

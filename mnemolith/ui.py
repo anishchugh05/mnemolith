@@ -442,7 +442,10 @@ def api_attention(q, _body) -> dict:
     """What needs a decision in this project: memories that went stale, and possible duplicates or contradictions.
     Checks the project's files first (when its repo location is known), like recall does. folder_state: "" when
     the recorded folder could be listed (or none is recorded), "gone" or "unreadable" (folder_missing says it).
-    couldnt_check: the linked files of current memories that couldn't be read (server.couldnt_check), or None."""
+    couldnt_check: the linked files of current memories that couldn't be read (server.couldnt_check), or None.
+    team_changed: the current team memories whose linked files changed since they were confirmed, by team id:
+    [{"id", "name", "text", "changed", "files"}] ("changed" as team.changed words it; "files" as describe_link
+    words each link, with nothing read)."""
     project = _need(q, "project")
     repo = repo_for(project)
     recorded = server.recorded_folder(project)
@@ -482,10 +485,16 @@ def api_attention(q, _body) -> dict:
                               "created_at": d.get("created_at"), "drifted": bool(repo) and mender.drifted(d, repo)}
             elif d:
                 m["draft_dismissed"] = "reverted" if d.get("reverted") else True
+    # the current team memories whose linked files changed, from the same look at their files (add_team_unread):
+    # they're decided in the Team memory section, and "Needs a decision" never says everything matches meanwhile
+    # "files": its links as describe_link says them with no root, so no file is read (a code part is then "part")
+    shared = [{"id": mid, "name": mid.split(":", 1)[1], "text": found["text"], "changed": found["changed"],
+               "files": [describe_link(link) for link in found.get("links", [])]}
+              for mid, found in sorted((snap.get("team_changed") or {}).items())] if repo else []
     return {"stale": stale, "conflicts": conflicts(project), "checked_files": repo is not None,
             "repo": str(repo) if repo else None, "just_went_stale": len(just_went_stale), "mender": on,
             "folder_missing": {"path": recorded, "gone": problem == "gone"} if problem else None,
-            "folder_state": problem, "couldnt_check": unread}
+            "folder_state": problem, "couldnt_check": unread, "team_changed": shared}
 
 
 def _draft_target(body) -> tuple:

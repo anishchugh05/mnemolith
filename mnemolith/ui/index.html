@@ -1511,17 +1511,31 @@ function couldntCheck(a) {
 
 // What "Needs a decision" says when nothing is waiting: "clear" (every linked file was checked and still matches)
 // only when nothing couldn't be checked.
+// A team memory whose linked files changed (a.team_changed) is listed above it, so never "clear" either.
 function emptyAttention(a) {
   if (a.folder_missing) return "folder";
   if (a.couldnt_check) return "couldnt";
+  if ((a.team_changed || []).length) return "team";
   return a.checked_files ? "clear" : "unknown";
+}
+
+// A team memory is decided in its own row of the Team memory section (Still true, Reword, Retire, or Mender's
+// draft): "Needs a decision" lists it and takes you there. With no Team memory section on the page (no git repo, or
+// it couldn't be loaded) it says so.
+function showTeamRow(name) {
+  const row = document.getElementById(`team-row-${name}`);
+  const to = row || document.getElementById("team-h");
+  if (!to) { notify("The Team memory section isn’t on this page right now, so this memory can’t be shown there."); return; }
+  to.scrollIntoView({ behavior: REDUCED ? "auto" : "smooth", block: row ? "center" : "start" });
+  if (row) row.focus({ preventScroll: true });
 }
 
 function renderAttention() {
   const sec = document.getElementById("attention");
   const a = state.attention;
   if (!state.project) { put(sec); return; }
-  const pending = a ? a.stale.length + a.conflicts.length : 0;
+  const shared = a ? a.team_changed || [] : [];  // team memories whose linked files changed
+  const pending = a ? a.stale.length + a.conflicts.length + shared.length : 0;
   const head = h("h2", { class: "section", id: "attention-h" }, "Needs a decision",
                  pending ? h("span", { class: "count", "aria-label": plural(pending, "item") }, pending) : null);
   if (!a) {
@@ -1580,13 +1594,27 @@ function renderAttention() {
         h("div", { class: "actions" }, replace, both)))));
     items.push(fold);
   }
+  for (const m of shared) {
+    const moved = m.changed.length && m.changed.every((w) => w.includes(" moved to "));
+    const go = h("button", { class: "btn", type: "button", onclick: () => showTeamRow(m.name) }, "Go to it in Team memory");
+    items.push(h("div", { class: "fold" }, h("div", {}, h("article", { class: "decision", "aria-labelledby": `d-${m.id}` },
+      pip("stale"),
+      h("div", {},
+        h("p", { class: "text", id: `d-${m.id}` }, richText(m.text)),
+        h("p", { class: "why" }, pathNodes(moved ? `${m.changed.join(", ")}.` : `Possibly outdated for everyone: ${plainReason(m.changed.join(", "), m.files)} since this was confirmed.`)),
+        h("p", { class: "meta" }, "Shared with everyone on this repo as ", h("span", { class: "mono" }, m.name)),
+        h("div", { class: "actions" }, go))))));
+  }
 
   if (items.length) {
+    const TEAM_LEDE = "Files that team memories depend on changed, so they may be out of date for everyone. Decide each one in Team memory below.";
     put(sec, head, a.folder_missing ? folderMissing(a) : null, a.couldnt_check ? couldntCheck(a) : null,
       h("p", { class: "lede" }, a.stale.length
         ? (a.stale.some((m) => m.draft)
           ? "These went stale because files they depend on changed, so your AI no longer sees them. Mender drafted fixes where it could: approve them, or decide yourself."
           : "These went stale because files they depend on changed, so your AI no longer sees them. Confirm the ones that are still true and retire the rest.")
+          + (shared.length ? " " + TEAM_LEDE : "")
+        : shared.length ? TEAM_LEDE + (a.conflicts.length ? " Your AI also saved facts that may be duplicates or contradict each other: decide which one to keep, or keep both." : "")
         : "Your AI saved facts that may be duplicates or contradict each other. Decide which one to keep, or keep both."),
       h("div", { class: "panel" }, items));
   } else if (emptyAttention(a) === "folder") {  // the warnings first: a project with only team memories counts 0
@@ -1756,7 +1784,7 @@ function renderTeam() {
           h("button", { class: "linkish", type: "button", onclick: (e) => teamAct(e.currentTarget, "/api/team/retire", { project, name: m.name }) }, "Retire"))
       : null;
     const look = kind === "unchecked" ? "stale" : kind;  // amber, never the green all-clear
-    return h("div", { class: `team-row ${look}` }, pip(look), body, h("span", { class: "side" }, side));
+    return h("div", { class: `team-row ${look}`, id: `team-row-${m.name}`, tabindex: "-1" }, pip(look), body, h("span", { class: "side" }, side));
   });
 
   const ai = h("button", { class: "linkish", type: "button", onclick: () => teamAct(ai, "/api/team/ai", { project, on: !t.ai }) },

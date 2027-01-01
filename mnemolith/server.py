@@ -1423,8 +1423,11 @@ def _last_check() -> dict:
 
 def add_team_unread(snap: dict) -> dict:
     """Adds to a check_staleness snapshot the team memories (team.py) whose linked files couldn't be read:
-    snap["team"] = {team id: [links]}, their reasons in snap["why"]. They're never "unchanged" either. Nothing when
-    the project's folder couldn't be looked at, or this person doesn't use the repo's team memory."""
+    snap["team"] = {team id: [links]}, their reasons in snap["why"]. They're never "unchanged" either. From the same
+    look at their files, the current team memories whose linked files changed since they were confirmed (possibly
+    outdated; they're never marked in the engine): snap["team_changed"] = {team id: {"text": its one line,
+    "changed": what changed, as team.changed words it, "links": its links, no hashes}}. Nothing when the project's folder couldn't be looked at, or
+    this person doesn't use the repo's team memory."""
     from . import team
     root = snap.get("root")
     if root is None or snap.get("folder"):
@@ -1435,7 +1438,10 @@ def add_team_unread(snap: dict) -> dict:
         with team.search_pass():
             for mem in team.current(root):
                 links = []
-                team.changed(mem, root, unread=links)
+                what = team.changed(mem, root, unread=links)
+                if what:
+                    snap.setdefault("team_changed", {})[mem.id] = {"text": mem.one_line, "changed": what,
+                                                                   "links": [link for link, _saved in mem.files]}
                 if links:
                     snap.setdefault("team", {})[mem.id] = links
                     for link in links:
@@ -1778,6 +1784,8 @@ FILE_CHANGE = "since this was saved"  # how check_staleness phrases a file-chang
 TEAM_MOVED = "moved to team memory"  # team.MOVED: why a personal memory was retired when it was shared
 
 WAITING_LIMIT = 10  # how many waiting memories check_stale and recall name; the rest are counted
+TEAM_CHANGED_LIMIT = 20  # how many changed team memories check_stale names; the rest are counted
+LIST_STALE_TEAM = 10  # how many team memories list_stale names (mender.describe_team_stale's limit)
 
 
 def outdated_waiting(project: str) -> List[tuple]:
@@ -1803,6 +1811,52 @@ def _waiting_lines(waiting: List[tuple], root: Path) -> List[str]:
              for mid, text, reason, _when in waiting[:WAITING_LIMIT]]
     if len(waiting) > WAITING_LIMIT:
         lines.append(f"(and {len(waiting) - WAITING_LIMIT} more)")
+    return lines
+
+
+def _team_changed_lines(snap: dict, alone: bool = False) -> List[str]:
+    """check_stale's block for the current team memories whose linked files changed (add_team_unread's
+    snap["team_changed"]): a header, one line per memory (at most TEAM_CHANGED_LIMIT, by team id, then a count),
+    then what to do. `alone`: no personal memory is listed with them (Mender's sentence then says it all). Empty
+    when there are none."""
+    changed = snap.get("team_changed") or {}
+    if not changed:
+        return []
+    from . import team
+    plain = hints.plain()
+    lines = [("Memories your team shares on this project" if plain else
+              "Team memories (shared with everyone on this repo)") +
+             " whose linked files changed since they were confirmed, so they're possibly outdated:"]
+    ids = sorted(changed)
+    for mid in ids[:TEAM_CHANGED_LIMIT]:
+        found = changed[mid]
+        # no root: a part's kind comes from its file's name only (section, sheet, page, else "part"), so no linked
+        # file is read again after add_team_unread's one look
+        what = [team.plain_reason(w, None) for w in found["changed"]] if plain else found["changed"]
+        lines.append(f"[{mid}] \"{found['text']}\" is possibly outdated: {', '.join(what)} since it was confirmed.")
+    if len(ids) > TEAM_CHANGED_LIMIT:  # the dashboard lists every team memory (list_stale names at most 10)
+        lines.append(f"(and {len(ids) - TEAM_CHANGED_LIMIT} more: the user sees them all in the dashboard's Team "
+                     f"memory section ({hints.open_dashboard()}))")
+    some = len(ids) > LIST_STALE_TEAM  # list_stale can't show what changed in all of them
+    if MENDER_ON and alone and some:
+        lines.append(f"Mender drafts fixes for these: list_stale shows what changed in up to {LIST_STALE_TEAM} of "
+                     "them; for the others read their linked files yourself, then propose_fix with the team: id of "
+                     "any without a draft. " + hints.team_fix_becomes())
+    elif MENDER_ON and alone:
+        lines.append("Mender drafts fixes for these: call list_stale to see what changed in their files, then "
+                     "propose_fix with the team: id of any without a draft. " + hints.team_fix_becomes())
+    elif MENDER_ON and some:
+        lines.append(f"Mender drafts fixes for these too: list_stale shows what changed in up to {LIST_STALE_TEAM} "
+                     "of them; for the others read their linked files yourself, and propose_fix takes their team: "
+                     "id. " + hints.team_fix_becomes())
+    elif MENDER_ON:
+        lines.append("Mender drafts fixes for these too: list_stale shows what changed in their files, and "
+                     "propose_fix takes their team: id. " + hints.team_fix_becomes())
+    else:  # the commands themselves live in hints (open_dashboard): a reply in Claude Desktop never names one
+        lines.append("If one is still true, call confirm_memory with its team: id. If it's wrong, tell the user: they "
+                     "can reword or retire it in the dashboard's Team memory section "
+                     f"({hints.open_dashboard()}). Either way it's a change to the memory's file in the repo, "
+                     f"{hints.IN_GIT}.")
     return lines
 
 
@@ -2605,15 +2659,19 @@ def check_stale() -> str:
             earlier.append("If one is still true, call confirm_memory; if it's wrong, save the corrected fact with "
                            "remember(..., replaces=\"<id>\") (explain_memory <id> shows one whole).")
     note = not_downloaded_note(not_checked, couldnt_tell) + unchecked
-    if not stale and not earlier:
+    # team memories whose files changed: never "up to date" while one is listed
+    shared = _team_changed_lines(snap, alone=not stale and not earlier)
+    if not stale and not earlier and not shared:
         if unchecked:  # never "up to date": some files weren't looked at (the notice says so first)
             return "\n".join(unchecked + not_downloaded_note(not_checked, couldnt_tell))
         return "\n".join(["All memories linked to files are still up to date."] + note)
     if MENDER_ON:
         _refresh_drafts()
-        return "\n".join(stale + earlier + note) + ("\nMender drafts fixes for these: call list_stale, then propose_fix "
-                                                   "for any without a draft.")
-    return "\n".join(stale + earlier + note)
+        if not stale and not earlier:  # only team memories: their own Mender sentence says it, once
+            return "\n".join(shared + note)
+        return "\n".join(stale + earlier + shared + note) + ("\nMender drafts fixes for these: call list_stale, then "
+                                                            "propose_fix for any without a draft.")
+    return "\n".join(stale + earlier + shared + note)
 
 
 @mcp.tool()
